@@ -50,3 +50,5 @@ yarn-error.log*
 .dev
 
 .agents
+
+.scratch
