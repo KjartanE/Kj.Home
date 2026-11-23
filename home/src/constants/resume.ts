@@ -122,18 +122,18 @@ export const resume: IResume = {
       title: "Genuary & generative art",
       description:
         "Daily generative-art sketches with canvas-sketch, P5.js, and Three.js — L-systems, reaction–diffusion, tilings, and spirographs.",
-      href: "/projects"
+      href: "/"
     },
     {
       title: "Custom pen plotter",
       description:
         "Designed and built end-to-end: frame, motion control, and firmware. Browser sketches export G-code tuned to the machine, so generative pieces run from code to paper.",
-      href: "/projects/spirograph"
+      href: "/spirograph"
     },
     {
       title: "Hardware synthesizers",
       description: "Designing and building hardware synths — exploring sound synthesis from the oscillators up.",
-      href: "/projects/waveform"
+      href: "/waveform"
     }
   ]
 };
