@@ -9,9 +9,7 @@
     "lint": "bunx eslint .",
     "format": "prettier --check --ignore-path .gitignore .",
     "format:fix": "prettier --write --ignore-path .gitignore .",
-    "previews:record": "node scripts/record-previews.mjs",
-    "previews:encode": "bash scripts/encode-previews.sh",
-    "previews": "bun run previews:record && bun run previews:encode"
+    "test": "bun test"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",

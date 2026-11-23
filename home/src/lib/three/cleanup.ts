@@ -40,4 +40,15 @@ export class ThreeCleanup {
       ThreeCleanup.disposeObject(object);
     });
   }
+
+  /**
+   * Releases the renderer and its WebGL context right away instead of waiting for garbage collection,
+   * then removes its canvas. Browsers cap live contexts (about 16) and drop the oldest past that.
+   */
+  static disposeRenderer(renderer: THREE.WebGLRenderer | null) {
+    if (!renderer) return;
+    renderer.dispose();
+    renderer.forceContextLoss();
+    renderer.domElement.remove();
+  }
 }

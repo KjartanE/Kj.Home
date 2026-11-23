@@ -1,30 +1,14 @@
-import type { Metadata } from "next";
-import { Inter, Fira_Code, Space_Grotesk } from "next/font/google";
-import "./globals.css";
-import { ThemeProvider } from "../components/providers/theme-provider";
-import { Header } from "@/components/layout/header";
-import { Toaster } from "@/components/ui/toaster";
+import type { Metadata, Viewport } from "next";
+import { IBM_Plex_Mono } from "next/font/google";
 import { Analytics } from "@vercel/analytics/react";
+import { Shell } from "@/components/shell/Shell";
+import "./globals.css";
 
-const inter = Inter({
+const plexMono = IBM_Plex_Mono({
   subsets: ["latin"],
-  variable: "--font-inter",
+  variable: "--font-plex-mono",
   display: "swap",
-  weight: ["400", "600", "700"]
-});
-
-const firaCode = Fira_Code({
-  subsets: ["latin"],
-  variable: "--font-fira-code",
-  display: "swap",
-  weight: ["400", "500"]
-});
-
-const spaceGrotesk = Space_Grotesk({
-  subsets: ["latin"],
-  variable: "--font-space-grotesk",
-  display: "swap",
-  weight: ["500", "700"]
+  weight: ["400", "700"]
 });
 
 export const metadata: Metadata = {
@@ -57,20 +41,18 @@ export const metadata: Metadata = {
   }
 };
 
+export const viewport: Viewport = {
+  themeColor: "#d8c3a0",
+  colorScheme: "light"
+};
+
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html
-      lang="en"
-      suppressHydrationWarning
-      className={`${inter.variable} ${firaCode.variable} ${spaceGrotesk.variable}`}>
-      <body className="flex min-h-screen flex-col font-sans">
-        <ThemeProvider attribute="class" defaultTheme="dark">
-          <Header />
-          <main className="flex-1">{children}</main>
-        </ThemeProvider>
-        <Toaster />
+    <html lang="en" className={plexMono.variable}>
+      <body>
+        <Shell>{children}</Shell>
+        <Analytics />
       </body>
-      <Analytics />
     </html>
   );
 }

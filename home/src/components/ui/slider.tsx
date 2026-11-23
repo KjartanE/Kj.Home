@@ -5,20 +5,69 @@ import * as SliderPrimitive from "@radix-ui/react-slider";
 
 import { cn } from "@/lib/utils";
 
-const Slider = React.forwardRef<
-  React.ElementRef<typeof SliderPrimitive.Root>,
-  React.ComponentPropsWithoutRef<typeof SliderPrimitive.Root>
->(({ className, ...props }, ref) => (
-  <SliderPrimitive.Root
-    ref={ref}
-    className={cn("relative flex w-full touch-none items-center select-none", className)}
-    {...props}>
-    <SliderPrimitive.Track className="relative h-1.5 w-full grow overflow-hidden rounded-full bg-primary/20">
-      <SliderPrimitive.Range className="absolute h-full bg-primary" />
-    </SliderPrimitive.Track>
-    <SliderPrimitive.Thumb className="block h-4 w-4 rounded-full border border-primary/50 bg-background shadow-sm transition-colors focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-hidden disabled:pointer-events-none disabled:opacity-50" />
-  </SliderPrimitive.Root>
-));
+type SliderProps = React.ComponentPropsWithoutRef<typeof SliderPrimitive.Root> & {
+  /** Names the thumb for assistive tech when there is no visible label tied to it. */
+  "aria-label"?: string;
+  "aria-labelledby"?: string;
+};
+
+/** A 1px ink line with a small solid thumb. The whole row height takes clicks and taps. */
+const Slider = React.forwardRef<React.ElementRef<typeof SliderPrimitive.Root>, SliderProps>(
+  ({ className, "aria-label": ariaLabel, "aria-labelledby": ariaLabelledBy, ...props }, ref) => (
+    <SliderPrimitive.Root
+      ref={ref}
+      className={cn(
+        "relative flex h-6 w-full cursor-pointer touch-none items-center select-none data-disabled:cursor-default data-disabled:opacity-50",
+        className
+      )}
+      {...props}>
+      <SliderPrimitive.Track className="relative h-px w-full grow bg-ink" />
+      {(props.value ?? props.defaultValue ?? [0]).map((_, index) => (
+        <SliderPrimitive.Thumb
+          key={index}
+          aria-label={ariaLabel}
+          aria-labelledby={ariaLabelledBy}
+          className="block size-2.5 bg-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink"
+        />
+      ))}
+    </SliderPrimitive.Root>
+  )
+);
 Slider.displayName = SliderPrimitive.Root.displayName;
 
-export { Slider };
+interface SliderFieldProps {
+  label: string;
+  value: number;
+  onChange: (value: number) => void;
+  min: number;
+  max: number;
+  step?: number;
+  /** How the value is printed beside the slider. Defaults to the number as-is. */
+  format?: (value: number) => string;
+  disabled?: boolean;
+  className?: string;
+}
+
+/** One Controls row: `label  ─────●──  96`. */
+function SliderField({ label, value, onChange, min, max, step = 1, format, disabled, className }: SliderFieldProps) {
+  const labelId = React.useId();
+  return (
+    <div className={cn("grid grid-cols-[10ch_minmax(0,1fr)_6ch] items-center gap-x-2", className)}>
+      <span id={labelId} className="truncate">
+        {label}
+      </span>
+      <Slider
+        aria-labelledby={labelId}
+        value={[value]}
+        onValueChange={([next]) => onChange(next)}
+        min={min}
+        max={max}
+        step={step}
+        disabled={disabled}
+      />
+      <span className="text-right tabular-nums">{format ? format(value) : value}</span>
+    </div>
+  );
+}
+
+export { Slider, SliderField };
