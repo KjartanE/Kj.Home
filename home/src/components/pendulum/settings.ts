@@ -30,6 +30,3 @@ export const DAMPING = { min: 0.9, max: 1 };
 export const TRAIL_LENGTH = { min: 50, max: 1000 };
 
 export const FADE_TIME = { min: 1, max: 15 };
-
-/** `#rgb` or `#rrggbb`. */
-export const HEX_COLOR = /^#([0-9a-f]{3}){1,2}$/i;

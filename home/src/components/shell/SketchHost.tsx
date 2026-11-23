@@ -2,14 +2,15 @@
 
 import dynamic from "next/dynamic";
 import type { ComponentType } from "react";
-import { SketchStatus, usePlayback } from "./session";
+import type { SketchSlug } from "@/constants/sketches";
+import { SketchStatus, usePlayback } from "./contract";
 
 function Loading() {
   return <SketchStatus>loading…</SketchStatus>;
 }
 
 /** Each Sketch's entry point, loaded on demand and only in the browser. */
-const SKETCHES: Record<string, ComponentType> = {
+const SKETCH_COMPONENTS: Record<SketchSlug, ComponentType> = {
   penrose: dynamic(() => import("@/components/penrose/Sketch"), { ssr: false, loading: Loading }),
   mandelbrot: dynamic(() => import("@/components/mandelbrot/Sketch"), { ssr: false, loading: Loading }),
   pendulum: dynamic(() => import("@/components/pendulum/Sketch"), { ssr: false, loading: Loading }),
@@ -27,9 +28,8 @@ const SKETCHES: Record<string, ComponentType> = {
  * Runs one Sketch on the Stage. Keyed by slug and reset count, so switching tabs or pressing
  * reset always unmounts the old instance completely and mounts a fresh one.
  */
-export function SketchHost({ slug }: { slug: string }) {
+export function SketchHost({ slug }: { slug: SketchSlug }) {
   const { resetKey } = usePlayback();
-  const Sketch = SKETCHES[slug];
-  if (!Sketch) return null;
+  const Sketch = SKETCH_COMPONENTS[slug];
   return <Sketch key={`${slug}:${resetKey}`} />;
 }

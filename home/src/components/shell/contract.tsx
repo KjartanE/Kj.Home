@@ -14,18 +14,18 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { usePathname } from "next/navigation";
-import { ALL_TABS, getSketch } from "@/constants/sketches";
+import { ALL_TABS, getSketch, type SketchSlug } from "@/constants/sketches";
 import { browserStorage, savedState } from "@/lib/saved-state";
 import { rememberTab } from "@/lib/start-tab";
 
 /**
- * The open Sketch's link to the Chrome: playback (pause, reset) and the elements it renders into
- * (the Stage, the Rail's Controls slot and status line). Provided once by the Shell.
+ * The Sketch contract: everything a Sketch may use from the Chrome (playback, the Stage, the Rail's
+ * Controls slot and status line, keys, failures), and the ShellProvider behind it.
  */
 
 interface Playback {
   /** The open Sketch's slug, or null on About and unknown addresses. */
-  slug: string | null;
+  slug: SketchSlug | null;
   paused: boolean;
   /** True while the Sketch is paused only because the visitor's system asks for reduced motion. */
   pausedForReducedMotion: boolean;
@@ -68,27 +68,39 @@ function usePrefersReducedMotion(): boolean {
   );
 }
 
-export function SessionProvider({ children }: { children: ReactNode }) {
+export function ShellProvider({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const tab = pathname.slice(1);
-  const slug = getSketch(tab) ? tab : null;
+  const slug = getSketch(tab)?.slug ?? null;
   const reducedMotion = usePrefersReducedMotion();
 
-  // Pause is chosen per open: a choice made on one tab never carries over to the next.
-  const [pauseChoice, setPauseChoice] = useState<{ path: string; paused: boolean } | null>(null);
-  const chosen = pauseChoice?.path === pathname ? pauseChoice.paused : null;
-  const paused = chosen ?? reducedMotion;
+  // Pause is never remembered: every time a tab opens, and on reset, the Sketch starts from the
+  // visitor's motion preference. Cleared while rendering, so the new Sketch never sees an old choice.
+  const [pauseChoice, setPauseChoice] = useState<boolean | null>(null);
+  const [openPath, setOpenPath] = useState(pathname);
+  if (openPath !== pathname) {
+    setOpenPath(pathname);
+    setPauseChoice(null);
+  }
+  const paused = pauseChoice ?? reducedMotion;
   const [resetKey, setResetKey] = useState(0);
 
-  const setPaused = useCallback((next: boolean) => setPauseChoice({ path: pathname, paused: next }), [pathname]);
   const reset = useCallback(() => {
     if (slug) savedState.clear(slug);
+    setPauseChoice(null);
     setResetKey((key) => key + 1);
   }, [slug]);
 
   const playback = useMemo<Playback>(
-    () => ({ slug, paused, pausedForReducedMotion: paused && chosen === null, setPaused, resetKey, reset }),
-    [slug, paused, chosen, setPaused, resetKey, reset]
+    () => ({
+      slug,
+      paused,
+      pausedForReducedMotion: paused && pauseChoice === null,
+      setPaused: setPauseChoice,
+      resetKey,
+      reset
+    }),
+    [slug, paused, pauseChoice, resetKey, reset]
   );
 
   const [stage, setStage] = useState<HTMLDivElement | null>(null);
@@ -156,6 +168,7 @@ export function useStage(): HTMLDivElement | null {
 /**
  * Keyboard shortcuts for the open Sketch. They fire only while focus is inside the Stage,
  * so keys pressed in the Rail never reach the Sketch. Never listen on window or document.
+ * Keys held with Ctrl, Cmd or Alt never reach the handler: those stay the browser's (reload, back, zoom).
  */
 export function useStageKeydown(onKeydown: (event: KeyboardEvent) => void): void {
   const stage = useStage();
@@ -165,7 +178,10 @@ export function useStageKeydown(onKeydown: (event: KeyboardEvent) => void): void
   }, [onKeydown]);
   useEffect(() => {
     if (!stage) return;
-    const listener = (event: KeyboardEvent) => handler.current(event);
+    const listener = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      handler.current(event);
+    };
     stage.addEventListener("keydown", listener);
     return () => stage.removeEventListener("keydown", listener);
   }, [stage]);
@@ -175,6 +191,33 @@ export function useStageKeydown(onKeydown: (event: KeyboardEvent) => void): void
 export function SketchControls({ children }: { children: ReactNode }) {
   const { controls } = useSlots();
   return controls ? createPortal(children, controls) : null;
+}
+
+/** The status line for a Sketch that needs WebGL where the browser can't give it. */
+export const NO_WEBGL = "webgl is not available here";
+
+/** The status line for a Sketch that needs WebGL2 where the browser can't give it. */
+export const NO_WEBGL2 = "webgl2 is not available here";
+
+/**
+ * A failure the open Sketch reports on its status line, such as `NO_WEBGL`. `fail` may be called
+ * from inside an effect: the update waits a tick, and is dropped if the Sketch has closed by then.
+ */
+export function useSketchFailure(): [string | null, (message: string) => void] {
+  const [failure, setFailure] = useState<string | null>(null);
+  const open = useRef(true);
+  useEffect(() => {
+    open.current = true;
+    return () => {
+      open.current = false;
+    };
+  }, []);
+  const fail = useCallback((message: string) => {
+    queueMicrotask(() => {
+      if (open.current) setFailure(message);
+    });
+  }, []);
+  return [failure, fail];
 }
 
 /** Renders one plain line (loading, an error) into the Rail's status line. Render it only while there is something to say. */

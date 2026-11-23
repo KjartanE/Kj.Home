@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { SketchControls, usePausedRef, usePlayback, useStageKeydown } from "@/components/shell/session";
+import { SketchControls, usePausedRef, usePlayback, useStageKeydown } from "@/components/shell/contract";
 import { Action, Actions } from "@/components/ui/action";
 import { ControlGroup, Field, Hint, Readout } from "@/components/ui/controls";
 import {
@@ -156,7 +156,6 @@ export default function LifeSketch() {
   const flip = () => setStamp((current) => current && { ...current, flipped: !current.flipped });
 
   useStageKeydown((event) => {
-    if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.code === "Space") {
       event.preventDefault();
       if (!event.repeat) setPaused(!paused);

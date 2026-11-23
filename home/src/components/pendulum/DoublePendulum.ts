@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { tracerFragmentShader, tracerVertexShader } from "./shaders/tracer";
-import { DAMPING, DEFAULTS, FADE_TIME, GRAVITY, HEX_COLOR, TRAIL_LENGTH, type PendulumSettings } from "./settings";
+import { toHexColor } from "@/lib/hex-color";
+import { DAMPING, DEFAULTS, FADE_TIME, GRAVITY, TRAIL_LENGTH, type PendulumSettings } from "./settings";
 
 const MASS1 = 1;
 const MASS2 = 1;
@@ -159,8 +160,8 @@ export class DoublePendulum {
     this.elbowTrail.limit(this.trailLength);
     this.bobTrail.limit(this.trailLength);
 
-    const elbowColor = HEX_COLOR.test(settings.elbowColor) ? settings.elbowColor : DEFAULTS.elbowColor;
-    const bobColor = HEX_COLOR.test(settings.bobColor) ? settings.bobColor : DEFAULTS.bobColor;
+    const elbowColor = toHexColor(settings.elbowColor) ?? DEFAULTS.elbowColor;
+    const bobColor = toHexColor(settings.bobColor) ?? DEFAULTS.bobColor;
     this.elbowMaterial.color.set(elbowColor);
     this.elbowTrail.setColor(elbowColor);
     this.bobMaterial.color.set(bobColor);

@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { SketchControls, SketchStatus, usePausedRef } from "@/components/shell/session";
+import { useCallback, useEffect, useRef } from "react";
+import { NO_WEBGL, SketchControls, SketchStatus, usePausedRef, useSketchFailure } from "@/components/shell/contract";
 import { useSavedState } from "@/hooks/useSavedState";
 import { Controls } from "./Controls";
 import { Plate, type PlateSettings } from "./Plate";
@@ -23,7 +23,7 @@ export default function ChladniSketch() {
   const pausedRef = usePausedRef();
   const containerRef = useRef<HTMLDivElement>(null);
   const plateRef = useRef<Plate | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [failure, fail] = useSketchFailure();
 
   const change = useCallback(
     (next: Partial<PlateSettings>) => setSettings((current) => ({ ...current, ...next })),
@@ -39,13 +39,8 @@ export default function ChladniSketch() {
       plate = new Plate(container, () => pausedRef.current);
     } catch {
       // No WebGL here: say so in the Rail rather than break the page.
-      let cancelled = false;
-      queueMicrotask(() => {
-        if (!cancelled) setFailed(true);
-      });
-      return () => {
-        cancelled = true;
-      };
+      fail(NO_WEBGL);
+      return;
     }
 
     plateRef.current = plate;
@@ -53,7 +48,7 @@ export default function ChladniSketch() {
       plateRef.current = null;
       plate.dispose();
     };
-  }, [pausedRef]);
+  }, [pausedRef, fail]);
 
   // Declared after the setup above, so on mount it runs once the plate exists.
   useEffect(() => {
@@ -63,8 +58,8 @@ export default function ChladniSketch() {
   return (
     <div className="relative h-full w-full">
       <div ref={containerRef} className="absolute inset-0 flex items-center justify-center" />
-      {failed ? (
-        <SketchStatus>webgl is not available here</SketchStatus>
+      {failure ? (
+        <SketchStatus>{failure}</SketchStatus>
       ) : (
         <SketchControls>
           <Controls settings={settings} onChange={change} />

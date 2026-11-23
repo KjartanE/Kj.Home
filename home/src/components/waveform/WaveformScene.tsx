@@ -2,8 +2,8 @@
 
 import { useEffect, useRef } from "react";
 import * as THREE from "three";
-import { usePausedRef } from "@/components/shell/session";
-import type { Capture } from "@/lib/three/audio";
+import { usePausedRef } from "@/components/shell/contract";
+import type { Capture } from "@/lib/audio";
 import { observeSize } from "@/lib/observe-size";
 import { ThreeCleanup } from "@/lib/three/cleanup";
 import { StereoAnalyser } from "./analyser";

@@ -101,6 +101,15 @@
   outline-offset: 0;
 }
 
+/*
+ * Dropdown items: the item the keyboard has moved to is inked; the one under the pointer is not, so
+ * hovering changes nothing. (Radix marks both data-highlighted.)
+ */
+[role="option"][data-highlighted]:not(:hover) {
+  background-color: var(--color-ink);
+  color: var(--color-paper);
+}
+
 [data-stage]:fullscreen {
   border: 0;
   outline: none;

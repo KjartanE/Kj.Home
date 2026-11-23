@@ -3,7 +3,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { Action, Actions } from "@/components/ui/action";
 import { getSketch } from "@/constants/sketches";
-import { usePlayback, useSlots, useSlotSetters } from "./session";
+import { usePlayback, useSlots, useSlotSetters } from "./contract";
 
 function subscribeFullscreen(onChange: () => void) {
   document.addEventListener("fullscreenchange", onChange);
@@ -31,9 +31,14 @@ export function RailDetails() {
   const sketch = slug ? getSketch(slug) : undefined;
 
   const enterFullscreen = useCallback(() => {
-    stage?.requestFullscreen().catch(() => {
-      // Refused (no user gesture, or not allowed here): stay as we are.
-    });
+    if (!stage) return;
+    stage
+      .requestFullscreen()
+      // The Stage holds the keyboard in fullscreen, so the Sketch's shortcuts work straight away.
+      .then(() => stage.focus({ preventScroll: true }))
+      .catch(() => {
+        // Refused (no user gesture, or not allowed here): stay as we are.
+      });
   }, [stage]);
 
   return (

@@ -8,11 +8,72 @@ export type AudioSource = "mic" | "tab";
 /** Every source, in the order the Chrome offers them. */
 export const AUDIO_SOURCES: readonly AudioSource[] = ["mic", "tab"];
 
-/** How each source is written in the Chrome: `listen to: mic · tab audio`. */
-export const SOURCE_LABELS: Record<AudioSource, string> = { mic: "mic", tab: "tab audio" };
-
 /** The one line of help under `listen to: mic · tab audio`. */
 export const TAB_AUDIO_HINT = "tab audio: share a browser tab and tick 'share audio'";
+
+/** Music, not a call: no echo cancelling (it removes sound this computer is playing), noise suppression or gain riding. */
+const RAW_AUDIO: MediaTrackConstraints = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+
+/** A failure that already reads as a status line. */
+class CaptureError extends Error {}
+
+/** Everything that differs between the two sources. */
+interface SourceSpec {
+  /** How the source is written in the Chrome: `listen to: mic · tab audio`. */
+  readonly label: string;
+  /** The status line while the browser asks. */
+  readonly waiting: string;
+  /** The status line when the capture arrives without any sound in it. */
+  readonly silent: string;
+  /** Asks the browser for the stream; rejects with a CaptureError where it can't. */
+  readonly request: (devices: MediaDevices | undefined) => Promise<MediaStream>;
+  /** The status line for a refused request, by the error's name. */
+  readonly refusals: Readonly<Record<string, string>>;
+  /** The status line for any other failure. */
+  readonly failed: string;
+}
+
+const SOURCES: Record<AudioSource, SourceSpec> = {
+  mic: {
+    label: "mic",
+    waiting: "waiting for the mic…",
+    silent: "the mic sent no audio",
+    request: (devices) =>
+      devices?.getUserMedia
+        ? devices.getUserMedia({ audio: RAW_AUDIO })
+        : Promise.reject(new CaptureError("this browser can't use the mic here")),
+    refusals: {
+      NotAllowedError: "mic access wasn't allowed",
+      SecurityError: "mic access wasn't allowed",
+      NotFoundError: "no microphone found",
+      OverconstrainedError: "no microphone found",
+      NotReadableError: "the mic is busy or unavailable",
+      AbortError: "the mic is busy or unavailable"
+    },
+    failed: "couldn't start the mic"
+  },
+  tab: {
+    label: "tab audio",
+    waiting: "waiting for a tab to share…",
+    silent: "that share had no audio: pick a tab and tick 'share audio'",
+    // Chrome only shares a tab's sound together with its picture; the picture is stopped as soon as it arrives.
+    request: (devices) =>
+      devices?.getDisplayMedia
+        ? devices.getDisplayMedia({ audio: { ...RAW_AUDIO, channelCount: 2 }, video: true })
+        : Promise.reject(new CaptureError("this browser can't share tab audio")),
+    refusals: {
+      NotAllowedError: "tab sharing was cancelled",
+      NotSupportedError: "this browser can't share tab audio",
+      TypeError: "this browser can't share tab audio",
+      NotReadableError: "couldn't capture that tab",
+      AbortError: "couldn't capture that tab"
+    },
+    failed: "couldn't start tab audio"
+  }
+};
+
+/** How each source is written in the Chrome: `listen to: mic · tab audio`. */
+export const SOURCE_LABELS: Record<AudioSource, string> = { mic: SOURCES.mic.label, tab: SOURCES.tab.label };
 
 /** Captured sound, live until the next start or stop. */
 export interface Capture {
@@ -28,39 +89,12 @@ export type AudioInputState =
   | { readonly phase: "starting"; readonly source: AudioSource; readonly status: string }
   | { readonly phase: "live"; readonly source: AudioSource; readonly capture: Capture; readonly status: null };
 
-/** Music, not a call: no echo cancelling (it removes sound this computer is playing), noise suppression or gain riding. */
-const RAW_AUDIO: MediaTrackConstraints = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
-
-const NO_TAB_AUDIO = "that share had no audio: pick a tab and tick 'share audio'";
-
-/** A failure that already reads as a status line. */
-class CaptureError extends Error {}
-
-function requestStream(source: AudioSource): Promise<MediaStream> {
-  const devices = typeof navigator === "undefined" ? undefined : navigator.mediaDevices;
-  if (source === "mic") {
-    if (!devices?.getUserMedia) return Promise.reject(new CaptureError("this browser can't use the mic here"));
-    return devices.getUserMedia({ audio: RAW_AUDIO });
-  }
-  if (!devices?.getDisplayMedia) return Promise.reject(new CaptureError("this browser can't share tab audio"));
-  // Chrome only shares a tab's sound together with its picture; the picture is stopped as soon as it arrives.
-  return devices.getDisplayMedia({ audio: { ...RAW_AUDIO, channelCount: 2 }, video: true });
-}
-
 function describeFailure(source: AudioSource, error: unknown): string {
   if (error instanceof CaptureError) return error.message;
   // Media errors are DOMExceptions, which are Errors in every browser that has these APIs.
   const name = error instanceof Error ? error.name : "";
-  if (source === "mic") {
-    if (name === "NotAllowedError" || name === "SecurityError") return "mic access wasn't allowed";
-    if (name === "NotFoundError" || name === "OverconstrainedError") return "no microphone found";
-    if (name === "NotReadableError" || name === "AbortError") return "the mic is busy or unavailable";
-    return "couldn't start the mic";
-  }
-  if (name === "NotAllowedError") return "tab sharing was cancelled";
-  if (name === "NotSupportedError" || name === "TypeError") return "this browser can't share tab audio";
-  if (name === "NotReadableError" || name === "AbortError") return "couldn't capture that tab";
-  return "couldn't start tab audio";
+  const spec = SOURCES[source];
+  return Object.hasOwn(spec.refusals, name) ? spec.refusals[name] : spec.failed;
 }
 
 function closeContext(context: AudioContext): void {
@@ -68,7 +102,7 @@ function closeContext(context: AudioContext): void {
 }
 
 /** One start: its AudioContext from the click on, then its stream and nodes once the browser hands them over. */
-interface Session {
+interface Attempt {
   readonly context: AudioContext;
   stream: MediaStream | null;
   readonly nodes: AudioNode[];
@@ -87,7 +121,7 @@ const IDLE: AudioInputState = { phase: "idle", status: null };
  */
 export class AudioInput {
   private state: AudioInputState = IDLE;
-  private session: Session | null = null;
+  private attempt: Attempt | null = null;
   private readonly listeners = new Set<() => void>();
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -102,6 +136,7 @@ export class AudioInput {
   /** Ends whatever is running and listens to `source`. Call it from a click: browsers insist. */
   async start(source: AudioSource): Promise<void> {
     this.end();
+    const spec = SOURCES[source];
 
     let context: AudioContext;
     try {
@@ -112,27 +147,23 @@ export class AudioInput {
       return;
     }
     if (context.state === "suspended") context.resume().catch(() => {});
-    const session: Session = { context, stream: null, nodes: [], onEnded: null };
-    this.session = session;
-    this.set({
-      phase: "starting",
-      source,
-      status: source === "mic" ? "waiting for the mic…" : "waiting for a tab to share…"
-    });
+    const attempt: Attempt = { context, stream: null, nodes: [], onEnded: null };
+    this.attempt = attempt;
+    this.set({ phase: "starting", source, status: spec.waiting });
 
     let stream: MediaStream;
     try {
-      stream = await requestStream(source);
+      stream = await spec.request(typeof navigator === "undefined" ? undefined : navigator.mediaDevices);
     } catch (error) {
-      if (this.session === session) this.stop(describeFailure(source, error));
+      if (this.attempt === attempt) this.stop(describeFailure(source, error));
       return;
     }
-    if (this.session !== session) {
+    if (this.attempt !== attempt) {
       // Overtaken while the browser was asking: nobody wants this stream any more.
       stream.getTracks().forEach((track) => track.stop());
       return;
     }
-    session.stream = stream;
+    attempt.stream = stream;
 
     for (const track of stream.getVideoTracks()) {
       track.stop();
@@ -140,7 +171,7 @@ export class AudioInput {
     }
     const tracks = stream.getAudioTracks();
     if (tracks.length === 0) {
-      this.stop(source === "tab" ? NO_TAB_AUDIO : "the mic sent no audio");
+      this.stop(spec.silent);
       return;
     }
 
@@ -153,18 +184,18 @@ export class AudioInput {
       output.channelCountMode = "explicit";
       output.channelInterpretation = "speakers";
       input.connect(output);
-      session.nodes.push(input, output);
+      attempt.nodes.push(input, output);
     } catch {
-      this.stop(`couldn't read the ${SOURCE_LABELS[source]}`);
+      this.stop(`couldn't read the ${spec.label}`);
       return;
     }
 
     // The visitor can end it from outside: Chrome's "stop sharing" bar, an unplugged mic.
     const onEnded = () => {
-      if (this.session === session) this.stop(`${SOURCE_LABELS[source]} stopped`);
+      if (this.attempt === attempt) this.stop(`${spec.label} stopped`);
     };
     tracks.forEach((track) => track.addEventListener("ended", onEnded));
-    session.onEnded = onEnded;
+    attempt.onEnded = onEnded;
     if (context.state === "suspended") context.resume().catch(() => {});
 
     this.set({ phase: "live", source, capture: { source, context, output }, status: null });
@@ -182,15 +213,15 @@ export class AudioInput {
   }
 
   private end(): void {
-    const session = this.session;
-    if (!session) return;
-    this.session = null;
-    for (const track of session.stream?.getTracks() ?? []) {
-      if (session.onEnded) track.removeEventListener("ended", session.onEnded);
+    const attempt = this.attempt;
+    if (!attempt) return;
+    this.attempt = null;
+    for (const track of attempt.stream?.getTracks() ?? []) {
+      if (attempt.onEnded) track.removeEventListener("ended", attempt.onEnded);
       track.stop();
     }
-    session.nodes.forEach((node) => node.disconnect());
-    closeContext(session.context);
+    attempt.nodes.forEach((node) => node.disconnect());
+    closeContext(attempt.context);
   }
 
   private set(state: AudioInputState): void {

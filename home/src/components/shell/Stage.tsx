@@ -1,7 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { useSlotSetters } from "./session";
+import { useSlotSetters } from "./contract";
 
 /**
  * The framed region where the open Tab's content runs. The frame is focusable: it holds the

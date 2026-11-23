@@ -13,7 +13,14 @@ import {
   ORBIT_TEX_W,
   ORBIT_TEX_H
 } from "./computeOrbit";
-import { MandelbrotControls, MAX_ITER, ITER_SCALE, ITER_FLOOR, type Direction, type View } from "./MandelbrotControls";
+import {
+  MandelbrotNavigation,
+  MAX_ITER,
+  ITER_SCALE,
+  ITER_FLOOR,
+  type Direction,
+  type View
+} from "./MandelbrotNavigation";
 import { fragmentShader, vertexShader } from "./shader";
 
 export interface OrbitStats {
@@ -130,7 +137,7 @@ export function createExplorer(container: HTMLElement, view: View, events: Explo
   });
   scene.add(new THREE.Mesh(geometry, material));
 
-  const controls = new MandelbrotControls(material, canvas);
+  const navigation = new MandelbrotNavigation(material, canvas);
 
   let disposed = false;
   // The container's size in CSS pixels; 0 until it has been measured.
@@ -161,7 +168,7 @@ export function createExplorer(container: HTMLElement, view: View, events: Explo
   };
 
   // Any real activity drops the supersample, restarts the idle wait and queues a render.
-  // Glide steps arrive here through the controls' onRenderRequest.
+  // Glide steps arrive here through the navigation's onRenderRequest.
   const markActive = () => {
     if (disposed) return;
     if (supersampled) {
@@ -172,7 +179,7 @@ export function createExplorer(container: HTMLElement, view: View, events: Explo
     idleTimer = setTimeout(() => {
       idleTimer = undefined;
       // Only supersample once the glide has fully settled.
-      if (controls.animating || !width) return;
+      if (navigation.animating || !width) return;
       supersampled = true;
       applySize();
       requestRender();
@@ -236,13 +243,13 @@ export function createExplorer(container: HTMLElement, view: View, events: Explo
     });
   };
 
-  controls.onRenderRequest = markActive;
-  controls.onZoomChange = events.onZoom;
-  controls.onSettle = events.onSettle;
-  controls.onOrbitUpdate = scheduleOrbit;
-  controls.init();
-  controls.setView(view);
-  controls.triggerOrbitUpdate();
+  navigation.onRenderRequest = markActive;
+  navigation.onZoomChange = events.onZoom;
+  navigation.onSettle = events.onSettle;
+  navigation.onOrbitUpdate = scheduleOrbit;
+  navigation.init();
+  navigation.setView(view);
+  navigation.triggerOrbitUpdate();
 
   const stopObserving = observeSize(container, (nextWidth, nextHeight) => {
     if (nextWidth === width && nextHeight === height) return;
@@ -250,7 +257,7 @@ export function createExplorer(container: HTMLElement, view: View, events: Explo
     height = nextHeight;
     const aspect = width / height;
     material.uniforms.aspect.value = aspect;
-    controls.setAspect(aspect);
+    navigation.setAspect(aspect);
     // Back to the baseline resolution; the supersample pass returns once the view is idle again.
     supersampled = false;
     applySize();
@@ -259,16 +266,16 @@ export function createExplorer(container: HTMLElement, view: View, events: Explo
 
   return {
     zoomIn: () => {
-      if (!disposed) controls.zoomIn();
+      if (!disposed) navigation.zoomIn();
     },
     zoomOut: () => {
-      if (!disposed) controls.zoomOut();
+      if (!disposed) navigation.zoomOut();
     },
     move: (direction) => {
-      if (!disposed) controls.move(direction);
+      if (!disposed) navigation.move(direction);
     },
     resetView: () => {
-      if (!disposed) controls.reset();
+      if (!disposed) navigation.reset();
     },
     setDebug: (on) => {
       material.uniforms.debugMode.value = on ? 1.0 : 0.0;
@@ -281,7 +288,7 @@ export function createExplorer(container: HTMLElement, view: View, events: Explo
       cancelAnimationFrame(orbitFrame);
       clearTimeout(idleTimer);
       stopObserving();
-      controls.cleanup();
+      navigation.cleanup();
       geometry.dispose();
       material.dispose();
       for (const texture of textures) texture.dispose();

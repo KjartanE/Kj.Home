@@ -78,9 +78,6 @@ export function createSolarScene(options: SolarSceneOptions): SolarScene {
   canvas.style.display = "block";
   canvas.style.width = "100%";
   canvas.style.height = "100%";
-  // Attached before OrbitControls is created: it listens on the canvas's root node (the document).
-  container.appendChild(canvas);
-
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x04060d);
 
@@ -88,6 +85,9 @@ export function createSolarScene(options: SolarSceneOptions): SolarScene {
   camera.position.set(view.position.x, view.position.y, view.position.z);
 
   const controls = new OrbitControls(camera, canvas);
+  // Attached only now: OrbitControls listens for Ctrl on the canvas's root node, which is the canvas
+  // itself while detached and would be the whole document after.
+  container.appendChild(canvas);
   controls.enableDamping = true;
   controls.dampingFactor = 0.06;
   controls.minDistance = 6;

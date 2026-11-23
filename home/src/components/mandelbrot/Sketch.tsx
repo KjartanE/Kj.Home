@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { SketchControls, SketchStatus, useStageKeydown } from "@/components/shell/session";
+import { NO_WEBGL, SketchControls, SketchStatus, useSketchFailure, useStageKeydown } from "@/components/shell/contract";
 import { Action, Actions } from "@/components/ui/action";
 import { ControlGroup, Hint, Readout } from "@/components/ui/controls";
 import { Switch } from "@/components/ui/switch";
@@ -61,7 +61,7 @@ export default function MandelbrotSketch() {
   const [zoom, setZoom] = useState(saved.zoom);
   const [computing, setComputing] = useState(false);
   const [orbit, setOrbit] = useState<OrbitStats | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [failure, fail] = useSketchFailure();
 
   useEffect(() => {
     const container = containerRef.current;
@@ -77,13 +77,8 @@ export default function MandelbrotSketch() {
       });
     } catch {
       // No WebGL here: say so in the Rail rather than break the page.
-      let cancelled = false;
-      queueMicrotask(() => {
-        if (!cancelled) setFailed(true);
-      });
-      return () => {
-        cancelled = true;
-      };
+      fail(NO_WEBGL);
+      return;
     }
 
     explorerRef.current = explorer;
@@ -91,7 +86,7 @@ export default function MandelbrotSketch() {
       explorerRef.current = null;
       explorer.dispose();
     };
-  }, [opening, setSaved]);
+  }, [opening, setSaved, fail]);
 
   // Declared after the setup above, so on mount it runs once the explorer exists.
   const { debug } = saved;
@@ -107,7 +102,6 @@ export default function MandelbrotSketch() {
   const resetView = () => run((explorer) => explorer.resetView());
 
   useStageKeydown((event) => {
-    if (event.metaKey || event.ctrlKey || event.altKey) return;
     const step = STEP_KEYS.get(event.key);
     if (step) {
       run(step);
@@ -124,8 +118,8 @@ export default function MandelbrotSketch() {
   return (
     <>
       <div ref={containerRef} className="relative h-full w-full" />
-      {failed ? (
-        <SketchStatus>webgl is not available here</SketchStatus>
+      {failure ? (
+        <SketchStatus>{failure}</SketchStatus>
       ) : (
         <>
           {computing && <SketchStatus>computing reference orbit…</SketchStatus>}

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import type { SketchSlug } from "@/constants/sketches";
 import { savedState } from "@/lib/saved-state";
 
 const WRITE_DELAY_MS = 300;
@@ -15,7 +16,7 @@ const WRITE_DELAY_MS = 300;
  *
  * Only usable in components rendered on the client (Sketches load with `ssr: false`).
  */
-export function useSavedState<T>(slug: string, defaults: T, version = 1): [T, Dispatch<SetStateAction<T>>] {
+export function useSavedState<T>(slug: SketchSlug, defaults: T, version = 1): [T, Dispatch<SetStateAction<T>>] {
   // The epoch at mount: if the Sketch is reset while this instance is still closing, its final save is dropped.
   const [epoch] = useState(() => savedState.epoch(slug));
   const [value, setValue] = useState<T>(() => savedState.read(slug, version, defaults));

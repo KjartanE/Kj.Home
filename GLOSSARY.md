@@ -49,6 +49,10 @@ _Avoid_: info panel, description card
 The inputs that change the open Sketch's settings, shown in the Rail below its Caption.
 _Avoid_: panel, settings menu, HUD
 
+**Status line**:
+The one plain line in the Caption where the open Sketch says what's happening: loading, an error, or why it's paused.
+_Avoid_: toast, notification, alert
+
 **Saved state**:
 The settings and view a visitor last left a Sketch in, kept in their own browser and restored on their next visit. Never what the Sketch had drawn or how far it had run.
 _Avoid_: preset, session, snapshot, history

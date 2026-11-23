@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import { SketchControls, SketchStatus } from "@/components/shell/session";
+import { NO_WEBGL, SketchControls, SketchStatus, useSketchFailure } from "@/components/shell/contract";
 import { Hint } from "@/components/ui/controls";
 import { useSavedState } from "@/hooks/useSavedState";
 import { observeSize } from "@/lib/observe-size";
@@ -59,7 +59,7 @@ export default function CubeSketch() {
   // The camera the Sketch opens with. From then on OrbitControls owns it and the Sketch saves where it settles.
   const [opening] = useState(saved);
   const containerRef = useRef<HTMLDivElement>(null);
-  const [failed, setFailed] = useState(false);
+  const [failure, fail] = useSketchFailure();
 
   useEffect(() => {
     const container = containerRef.current;
@@ -70,13 +70,8 @@ export default function CubeSketch() {
       renderer = new THREE.WebGLRenderer({ antialias: true });
     } catch {
       // No WebGL here: say so in the Rail rather than break the page.
-      let cancelled = false;
-      queueMicrotask(() => {
-        if (!cancelled) setFailed(true);
-      });
-      return () => {
-        cancelled = true;
-      };
+      fail(NO_WEBGL);
+      return;
     }
     const canvas = renderer.domElement;
     canvas.style.cssText = "position:absolute;inset:0;display:block;width:100%;height:100%";
@@ -133,13 +128,13 @@ export default function CubeSketch() {
       material.dispose();
       ThreeCleanup.disposeRenderer(renderer);
     };
-  }, [opening, setSaved]);
+  }, [opening, setSaved, fail]);
 
   return (
     <>
       <div ref={containerRef} className="relative h-full w-full" />
-      {failed ? (
-        <SketchStatus>webgl is not available here</SketchStatus>
+      {failure ? (
+        <SketchStatus>{failure}</SketchStatus>
       ) : (
         <SketchControls>
           <Hint className="pt-3">

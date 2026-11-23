@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { usePausedRef, useSketchPaused } from "@/components/shell/session";
+import { usePausedRef, useSketchPaused } from "@/components/shell/contract";
 import { observeSize } from "@/lib/observe-size";
 import { calculatePoints, computeBBox, getActiveArms, lerp, slowInOut, lerpColor, TAU } from "./math";
 import type { BBox, Point } from "./math";

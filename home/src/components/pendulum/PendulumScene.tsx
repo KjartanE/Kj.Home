@@ -2,7 +2,7 @@
 
 import { useEffect, useRef } from "react";
 import * as THREE from "three";
-import { usePausedRef } from "@/components/shell/session";
+import { NO_WEBGL, usePausedRef } from "@/components/shell/contract";
 import { observeSize } from "@/lib/observe-size";
 import { ThreeCleanup } from "@/lib/three/cleanup";
 import { DoublePendulum } from "./DoublePendulum";
@@ -35,7 +35,7 @@ export function PendulumScene({ settings, onError }: PendulumSceneProps) {
     try {
       renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     } catch {
-      onError("webgl is not available in this browser");
+      onError(NO_WEBGL);
       return;
     }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));

@@ -1,7 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { SketchControls, SketchStatus, usePausedRef, useStageKeydown } from "@/components/shell/session";
+import { useCallback, useEffect, useRef } from "react";
+import {
+  NO_WEBGL,
+  SketchControls,
+  SketchStatus,
+  usePausedRef,
+  useSketchFailure,
+  useStageKeydown
+} from "@/components/shell/contract";
 import { useSavedState } from "@/hooks/useSavedState";
 import { Controls } from "./Controls";
 import { Construction } from "./lib/Construction";
@@ -21,7 +28,7 @@ export default function GeometrySketch() {
   const pausedRef = usePausedRef();
   const containerRef = useRef<HTMLDivElement>(null);
   const constructionRef = useRef<Construction | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [failure, fail] = useSketchFailure();
 
   const goTo = useCallback((index: number) => setSaved({ step: toStep(index) }), [setSaved]);
   const stepBy = useCallback(
@@ -38,13 +45,8 @@ export default function GeometrySketch() {
       construction = new Construction(container, { isPaused: () => pausedRef.current, onSwipe: stepBy });
     } catch {
       // No WebGL here: say so in the Rail rather than break the page.
-      let cancelled = false;
-      queueMicrotask(() => {
-        if (!cancelled) setFailed(true);
-      });
-      return () => {
-        cancelled = true;
-      };
+      fail(NO_WEBGL);
+      return;
     }
 
     constructionRef.current = construction;
@@ -52,7 +54,7 @@ export default function GeometrySketch() {
       constructionRef.current = null;
       construction.dispose();
     };
-  }, [pausedRef, stepBy]);
+  }, [pausedRef, stepBy, fail]);
 
   // Declared after the setup above, so on mount it runs once the construction exists.
   useEffect(() => {
@@ -60,7 +62,6 @@ export default function GeometrySketch() {
   }, [step]);
 
   useStageKeydown((event) => {
-    if (event.altKey || event.ctrlKey || event.metaKey) return;
     if (event.key === "ArrowLeft") {
       event.preventDefault();
       stepBy(-1);
@@ -73,8 +74,8 @@ export default function GeometrySketch() {
   return (
     <div className="relative h-full w-full">
       <div ref={containerRef} className="absolute inset-0 touch-none" />
-      {failed ? (
-        <SketchStatus>webgl is not available here</SketchStatus>
+      {failure ? (
+        <SketchStatus>{failure}</SketchStatus>
       ) : (
         <SketchControls>
           <Controls steps={GeometrySteps} step={step} onStep={goTo} />

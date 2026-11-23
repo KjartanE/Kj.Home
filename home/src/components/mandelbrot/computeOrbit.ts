@@ -5,7 +5,7 @@
  * Effective precision: ~30 decimal digits.
  *
  * This module also exports utility conversions (DD→QS, DD→DS) and DD
- * arithmetic so that MandelbrotControls can use the same functions.
+ * arithmetic so that MandelbrotNavigation can use the same functions.
  */
 
 export type DD = [number, number];
@@ -94,7 +94,7 @@ export function ddToQS(a: DD): [number, number, number, number] {
 // Canonical orbit-capacity constant. All texture geometry below derives
 // from this; callers who want more iteration headroom only need to bump
 // MAX_ITER (and keep it a multiple of ORBIT_TEX_W so texture rows align
-// exactly). MandelbrotControls re-exports this for backward compatibility.
+// exactly). MandelbrotNavigation re-exports this for backward compatibility.
 export const MAX_ITER = 131072;
 
 // Orbit texture is a 2D RGBA32F array of MAX_ITER entries, 4096 per row.

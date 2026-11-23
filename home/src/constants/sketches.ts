@@ -7,13 +7,13 @@ export interface Sketch {
   description: string;
   /** The page description for search results and link previews. */
   longDescription: string;
-  tech: string[];
+  tech: readonly string[];
   /** Still used as the link-preview image. */
   image?: string;
 }
 
 /** Every Sketch, in Rail order. */
-export const SKETCHES: readonly Sketch[] = [
+export const SKETCHES = [
   {
     slug: "penrose",
     title: "Penrose Tiling",
@@ -111,10 +111,13 @@ export const SKETCHES: readonly Sketch[] = [
     tech: ["WebGL", "Web Audio API", "TypeScript"],
     image: "/projects/butterchurn-preview.png"
   }
-];
+] as const satisfies readonly Sketch[];
+
+/** The name of a Sketch that exists: its Tab label and its address. */
+export type SketchSlug = (typeof SKETCHES)[number]["slug"];
 
 /** What `/` opens on a first visit. */
-export const FIRST_VISIT_SLUG = "spirograph";
+export const FIRST_VISIT_SLUG: SketchSlug = "spirograph";
 
 /** The About Tab's address. */
 export const ABOUT_TAB = "about";
@@ -122,6 +125,6 @@ export const ABOUT_TAB = "about";
 /** Every Tab `/` may reopen. */
 export const ALL_TABS: readonly string[] = [ABOUT_TAB, ...SKETCHES.map((sketch) => sketch.slug)];
 
-export function getSketch(slug: string): Sketch | undefined {
+export function getSketch(slug: string): (Sketch & { slug: SketchSlug }) | undefined {
   return SKETCHES.find((sketch) => sketch.slug === slug);
 }

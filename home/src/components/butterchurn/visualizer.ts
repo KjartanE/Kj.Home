@@ -1,5 +1,5 @@
 import butterchurn from "butterchurn";
-import type { Capture } from "@/lib/three/audio";
+import type { Capture } from "@/lib/audio";
 import { observeSize } from "@/lib/observe-size";
 import { PRESETS, randomPreset } from "./presets";
 import type { Visualizer } from "./types";

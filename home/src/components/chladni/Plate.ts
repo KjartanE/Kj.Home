@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { observeSize } from "@/lib/observe-size";
+import { toHexColor } from "@/lib/hex-color";
 import { Scene } from "@/lib/three/scene";
 
 /** The Sketch's settings: two vibration modes (n, m) mixed with amplitudes a and b, and the ink for each sign. */
@@ -12,14 +13,6 @@ export interface PlateSettings {
   opacityOne: number;
   colourTwo: string;
   opacityTwo: number;
-}
-
-/** `#rgb` or `#rrggbb` (the `#` optional) as lowercase `#rrggbb`, or null when it isn't a colour. */
-export function normaliseHex(text: string): string | null {
-  const match = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(text.trim());
-  if (!match) return null;
-  const digits = match[1].length === 3 ? [...match[1]].map((digit) => digit + digit).join("") : match[1];
-  return `#${digits.toLowerCase()}`;
 }
 
 const PLATE_SIZE = 4;
@@ -134,8 +127,8 @@ export class Plate {
     uniforms.u_m.value = settings.m;
     uniforms.u_a.value = settings.a;
     uniforms.u_b.value = settings.b;
-    uniforms.colorOne.value.set(normaliseHex(settings.colourOne) ?? INK);
-    uniforms.colorTwo.value.set(normaliseHex(settings.colourTwo) ?? INK);
+    uniforms.colorOne.value.set(toHexColor(settings.colourOne) ?? INK);
+    uniforms.colorTwo.value.set(toHexColor(settings.colourTwo) ?? INK);
     uniforms.opacityOne.value = settings.opacityOne;
     uniforms.opacityTwo.value = settings.opacityTwo;
     this.needsRender = true;

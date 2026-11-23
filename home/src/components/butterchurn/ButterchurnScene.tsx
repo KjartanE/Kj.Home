@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { usePausedRef } from "@/components/shell/session";
-import type { Capture } from "@/lib/three/audio";
+import { NO_WEBGL2, usePausedRef } from "@/components/shell/contract";
+import type { Capture } from "@/lib/audio";
 import { startMilkdrop, type Milkdrop } from "./visualizer";
 
 interface ButterchurnSceneProps {
@@ -36,7 +36,7 @@ export default function ButterchurnScene({ capture, preset, cycle, onCycle, onFa
       onCycle: (name) => latest.current.onCycle(name)
     });
     if (!milkdrop) {
-      latest.current.onFail("Butterchurn needs WebGL2, which isn't available here");
+      latest.current.onFail(NO_WEBGL2);
       return;
     }
     milkdropRef.current = milkdrop;

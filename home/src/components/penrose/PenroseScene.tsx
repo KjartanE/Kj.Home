@@ -2,7 +2,7 @@
 
 import { useEffect, useRef } from "react";
 import * as THREE from "three";
-import { usePausedRef } from "@/components/shell/session";
+import { NO_WEBGL, usePausedRef } from "@/components/shell/contract";
 import { observeSize } from "@/lib/observe-size";
 import { ThreeCleanup } from "@/lib/three/cleanup";
 import { buildKaleidoscopePenrose } from "./lib/buildKaleidoscopePenrose";
@@ -65,7 +65,7 @@ export function PenroseScene({ settings, onError }: PenroseSceneProps) {
     try {
       renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
     } catch {
-      onError("webgl is not available in this browser");
+      onError(NO_WEBGL);
       return;
     }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));

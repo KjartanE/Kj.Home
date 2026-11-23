@@ -36,7 +36,7 @@ export async function generateMetadata({ params }: SketchPageProps): Promise<Met
 }
 
 export default async function SketchPage({ params }: SketchPageProps) {
-  const { slug } = await params;
-  if (!getSketch(slug)) notFound();
-  return <SketchHost slug={slug} />;
+  const sketch = getSketch((await params).slug);
+  if (!sketch) notFound();
+  return <SketchHost slug={sketch.slug} />;
 }

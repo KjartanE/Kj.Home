@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { SketchStatus } from "@/components/shell/session";
+import { SketchStatus } from "@/components/shell/contract";
 import { useSavedState } from "@/hooks/useSavedState";
 import { Controls } from "./Controls";
 import { PendulumScene } from "./PendulumScene";

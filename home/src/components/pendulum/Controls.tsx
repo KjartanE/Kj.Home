@@ -1,7 +1,7 @@
 "use client";
 
 import type { Dispatch, SetStateAction } from "react";
-import { SketchControls } from "@/components/shell/session";
+import { SketchControls } from "@/components/shell/contract";
 import { ColorField } from "@/components/ui/color-field";
 import { ControlGroup, Hint } from "@/components/ui/controls";
 import { SliderField } from "@/components/ui/slider";

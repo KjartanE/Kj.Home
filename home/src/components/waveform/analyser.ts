@@ -1,4 +1,4 @@
-import type { Capture } from "@/lib/three/audio";
+import type { Capture } from "@/lib/audio";
 
 /** How far each frame moves toward the new samples (0–1); lower is smoother. */
 const SMOOTHING = 0.3;

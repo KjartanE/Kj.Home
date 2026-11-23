@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { SketchControls, SketchStatus } from "@/components/shell/session";
+import { SketchControls, SketchStatus } from "@/components/shell/contract";
 import { useSavedState } from "@/hooks/useSavedState";
 import { Controls } from "./Controls";
 import { SpirographScene } from "./SpirographScene";

@@ -1,7 +1,15 @@
 "use client";
 
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { SketchControls, SketchStatus, usePausedRef, usePlayback, useStageKeydown } from "@/components/shell/session";
+import {
+  NO_WEBGL,
+  SketchControls,
+  SketchStatus,
+  usePausedRef,
+  usePlayback,
+  useSketchFailure,
+  useStageKeydown
+} from "@/components/shell/contract";
 import { Action, Actions } from "@/components/ui/action";
 import { ControlGroup, Field, Hint, Readout } from "@/components/ui/controls";
 import { Input } from "@/components/ui/input";
@@ -129,7 +137,7 @@ export default function SolarSketch() {
   const [clock, setClock] = useState(() => formatMinute(start.ms));
   const [dateDraft, setDateDraft] = useState<string | null>(null);
   const [hovered, setHovered] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [failure, fail] = useSketchFailure();
 
   const following = savedFollowing(settings.following);
   const step = speedStep(settings.speed);
@@ -157,8 +165,7 @@ export default function SolarSketch() {
       });
     } catch {
       // No WebGL here: say so in the Rail rather than take the page down. Trying is the only way to find out.
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- a one-off result of the setup, not derived state
-      setFailed(true);
+      fail(NO_WEBGL);
       return;
     }
     sceneRef.current = scene;
@@ -166,7 +173,7 @@ export default function SolarSketch() {
       sceneRef.current = null;
       scene.dispose();
     };
-  }, [start, pausedRef, setSettings]);
+  }, [start, pausedRef, setSettings, fail]);
 
   useEffect(() => {
     sceneRef.current?.setSpeed(speed);
@@ -204,7 +211,6 @@ export default function SolarSketch() {
   };
 
   useStageKeydown((event) => {
-    if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.code === "Space") {
       event.preventDefault();
       if (!event.repeat) setPaused(!paused);
@@ -218,8 +224,8 @@ export default function SolarSketch() {
   return (
     <div className="relative h-full w-full">
       <div ref={containerRef} className="absolute inset-0" />
-      {failed ? (
-        <SketchStatus>webgl is unavailable, so the solar system cannot be drawn</SketchStatus>
+      {failure ? (
+        <SketchStatus>{failure}</SketchStatus>
       ) : (
         <SketchControls>
           <ControlGroup>

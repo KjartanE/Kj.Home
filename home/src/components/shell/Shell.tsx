@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { RailDetails } from "./RailDetails";
 import { RailTabs } from "./RailTabs";
-import { SessionProvider } from "./session";
+import { ShellProvider } from "./contract";
 import { Stage } from "./Stage";
 
 /**
@@ -11,12 +11,12 @@ import { Stage } from "./Stage";
  */
 export function Shell({ children }: { children: ReactNode }) {
   return (
-    <SessionProvider>
+    <ShellProvider>
       <div className="grid h-dvh grid-rows-[auto_minmax(0,1fr)_auto] text-chrome wide:grid-cols-[17.5rem_minmax(0,1fr)] wide:grid-rows-[auto_minmax(0,1fr)]">
         <RailTabs />
         <Stage>{children}</Stage>
         <RailDetails />
       </div>
-    </SessionProvider>
+    </ShellProvider>
   );
 }

@@ -1,3 +1,4 @@
+import { toHexColor } from "@/lib/hex-color";
 import type { AnimationMode, LoopMode, NumericParam, SpirographParams } from "./types";
 import { ANIMATION_MODES, DEFAULT_PARAMS, LOOP_MODES, PARAM_RANGES, SAVEABLE_KEYS } from "./types";
 import type { Preset } from "./presets";
@@ -33,8 +34,6 @@ export function getSaveable(params: SpirographParams): Preset {
   return out;
 }
 
-const HEX_COLOR = /^#[0-9a-f]{6}$/i;
-
 function fitParam(key: keyof SpirographParams, value: unknown): unknown {
   const fallback = DEFAULT_PARAMS[key];
   if (typeof fallback === "number") {
@@ -46,7 +45,7 @@ function fitParam(key: keyof SpirographParams, value: unknown): unknown {
   if (typeof fallback === "boolean") return typeof value === "boolean" ? value : undefined;
   if (key === "animationMode") return ANIMATION_MODES.includes(value as AnimationMode) ? value : undefined;
   if (key === "animLoopMode") return LOOP_MODES.includes(value as LoopMode) ? value : undefined;
-  return typeof value === "string" && HEX_COLOR.test(value) ? value : undefined; // lineColor, bgColor
+  return toHexColor(value) ?? undefined; // lineColor, bgColor
 }
 
 /**

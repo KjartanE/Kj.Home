@@ -42,7 +42,7 @@ export function iterationBudget(zoom: number): number {
  * Pan and zoom for the explorer: drag and wheel on the canvas, plus the step commands the Rail
  * and the keyboard use. Every change glides towards its target and writes the shader's view uniforms.
  */
-export class MandelbrotControls {
+export class MandelbrotNavigation {
   private currentZoom: number;
   private targetZoom: number;
   private centerX: DD;
