@@ -1,7 +1,279 @@
 "use client";
 
-import SolarBackground from "./SolarBackground";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { SketchControls, SketchStatus, usePausedRef, usePlayback, useStageKeydown } from "@/components/shell/session";
+import { Action, Actions } from "@/components/ui/action";
+import { ControlGroup, Field, Hint, Readout } from "@/components/ui/controls";
+import { Input } from "@/components/ui/input";
+import { SliderField } from "@/components/ui/slider";
+import { Switch } from "@/components/ui/switch";
+import { useSavedState } from "@/hooks/useSavedState";
+import { BodyFacts } from "./BodyFacts";
+import { findBody } from "./bodies";
+import { createSolarScene, type CameraView, type SolarScene } from "./scene";
+
+interface SolarSettings {
+  /** Simulated days per second. */
+  speed: number;
+  orbits: boolean;
+  /** The date the clock last started from, in ms since 1970 (UTC); null starts it at the current time. */
+  date: number | null;
+  /** The body the camera follows; null follows nothing. */
+  following: string | null;
+  camera: CameraView;
+}
+
+const DEFAULTS: SolarSettings = {
+  speed: 5,
+  orbits: true,
+  date: null,
+  following: null,
+  camera: { position: { x: 0, y: 28, z: 52 }, target: { x: 0, y: 0, z: 0 } }
+};
+
+const DAY_MS = 86_400_000;
+const HOUR = 1 / 24;
+const MONTH = 365.25 / 12;
+
+/** The speeds the slider steps through, in simulated days per second. */
+const SPEEDS = [
+  { days: HOUR, label: "1 h/s" },
+  { days: 3 * HOUR, label: "3 h/s" },
+  { days: 6 * HOUR, label: "6 h/s" },
+  { days: 12 * HOUR, label: "12 h/s" },
+  { days: 1, label: "1 d/s" },
+  { days: 2, label: "2 d/s" },
+  { days: 5, label: "5 d/s" },
+  { days: 10, label: "10 d/s" },
+  { days: 20, label: "20 d/s" },
+  { days: MONTH, label: "1 mo/s" },
+  { days: 2 * MONTH, label: "2 mo/s" },
+  { days: 3 * MONTH, label: "3 mo/s" },
+  { days: 6 * MONTH, label: "6 mo/s" },
+  { days: 12 * MONTH, label: "1 yr/s" }
+];
+
+/** The slider step nearest to `days` per second. */
+function speedStep(days: number): number {
+  const target = Number.isFinite(days) && days > 0 ? days : DEFAULTS.speed;
+  const distance = (index: number) => Math.abs(Math.log(SPEEDS[index].days / target));
+  return SPEEDS.reduce((best, _, index) => (distance(index) < distance(best) ? index : best), 0);
+}
+
+/** The range the date field accepts. */
+const FIRST_DAY_MS = Date.UTC(1900, 0, 1);
+const LAST_DAY_MS = Date.UTC(2100, 11, 31);
+
+function pad(value: number, width = 2): string {
+  return String(value).padStart(width, "0");
+}
+
+/** `2026-11-22`, in UTC. */
+function formatDay(ms: number): string {
+  const date = new Date(ms);
+  return `${pad(date.getUTCFullYear(), 4)}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}`;
+}
+
+/** `2026-11-22 18:04 utc` */
+function formatMinute(ms: number): string {
+  const date = new Date(ms);
+  return `${formatDay(ms)} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())} utc`;
+}
+
+/** `yyyy-mm-dd` as midnight UTC, or null when it isn't a real day in range. */
+function parseDay(text: string): number | null {
+  const match = /^\s*(\d{4})-(\d{1,2})-(\d{1,2})\s*$/.exec(text);
+  if (!match) return null;
+  const [year, month, day] = match.slice(1).map(Number);
+  const ms = Date.UTC(year, month - 1, day);
+  const date = new Date(ms);
+  const real = date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+  return real && ms >= FIRST_DAY_MS && ms <= LAST_DAY_MS ? ms : null;
+}
+
+/* Saved values are typed by their defaults, but a `null` default lets any string, number or boolean through. */
+
+function savedDate(date: SolarSettings["date"]): number | null {
+  return typeof date === "number" && Math.abs(date) <= 8.64e15 ? date : null;
+}
+
+function savedFollowing(following: SolarSettings["following"]): string | null {
+  return typeof following === "string" && findBody(following) ? following : null;
+}
+
+function savedCamera(camera: CameraView): CameraView {
+  const { position: p, target: t } = camera;
+  const finite = [p.x, p.y, p.z, t.x, t.y, t.z].every(Number.isFinite);
+  // A camera sitting on its target has no direction to orbit in.
+  return finite && Math.hypot(p.x - t.x, p.y - t.y, p.z - t.z) > 0.01 ? camera : DEFAULTS.camera;
+}
 
 export default function SolarSketch() {
-  return <SolarBackground />;
+  const [settings, setSettings] = useSavedState("solar", DEFAULTS, 1);
+  const { paused, setPaused } = usePlayback();
+  const pausedRef = usePausedRef();
+  const containerRef = useRef<HTMLDivElement>(null);
+  const sceneRef = useRef<SolarScene | null>(null);
+  const dateFieldId = useId();
+
+  // What the scene is built with. Later changes reach it through its handle, never by rebuilding it.
+  const [start] = useState(() => ({
+    ms: savedDate(settings.date) ?? Date.now(),
+    camera: savedCamera(settings.camera),
+    speed: SPEEDS[speedStep(settings.speed)].days,
+    orbits: settings.orbits,
+    following: savedFollowing(settings.following)
+  }));
+  /** The date the clock last started from. */
+  const [epochMs, setEpochMs] = useState(start.ms);
+  const [clock, setClock] = useState(() => formatMinute(start.ms));
+  const [dateDraft, setDateDraft] = useState<string | null>(null);
+  const [hovered, setHovered] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  const following = savedFollowing(settings.following);
+  const step = speedStep(settings.speed);
+  const speed = SPEEDS[step].days;
+
+  // A layout effect, so teardown runs while the canvas is still in the document: OrbitControls
+  // removes its key listener from the canvas's root node, which is no longer the document later.
+  useLayoutEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    let scene: SolarScene;
+    try {
+      scene = createSolarScene({
+        container,
+        startMs: start.ms,
+        view: start.camera,
+        speed: start.speed,
+        orbitsVisible: start.orbits,
+        following: start.following,
+        isPaused: () => pausedRef.current,
+        onHover: setHovered,
+        onSelect: (body) => setSettings((saved) => ({ ...saved, following: body })),
+        onTime: (ms) => setClock(formatMinute(ms)),
+        onViewSettle: (camera) => setSettings((saved) => ({ ...saved, camera }))
+      });
+    } catch {
+      // No WebGL here: say so in the Rail rather than take the page down. Trying is the only way to find out.
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- a one-off result of the setup, not derived state
+      setFailed(true);
+      return;
+    }
+    sceneRef.current = scene;
+    return () => {
+      sceneRef.current = null;
+      scene.dispose();
+    };
+  }, [start, pausedRef, setSettings]);
+
+  useEffect(() => {
+    sceneRef.current?.setSpeed(speed);
+  }, [speed]);
+
+  useEffect(() => {
+    sceneRef.current?.setOrbitsVisible(settings.orbits);
+  }, [settings.orbits]);
+
+  useEffect(() => {
+    sceneRef.current?.follow(following);
+  }, [following]);
+
+  const follow = (body: string | null) => setSettings((saved) => ({ ...saved, following: body }));
+
+  /** Starts the clock again at `ms`; `saved` is what the visitor's next visit starts from. */
+  const restartAt = (ms: number, saved: number | null) => {
+    sceneRef.current?.setTime(ms);
+    setEpochMs(ms);
+    setClock(formatMinute(ms));
+    setDateDraft(null);
+    setSettings((current) => ({ ...current, date: saved }));
+  };
+
+  const shiftDays = (days: number) => {
+    const ms = (sceneRef.current?.time() ?? epochMs) + days * DAY_MS;
+    restartAt(ms, ms);
+  };
+
+  const commitDateDraft = () => {
+    if (dateDraft === null) return;
+    const ms = parseDay(dateDraft);
+    if (ms === null) setDateDraft(null);
+    else restartAt(ms, ms);
+  };
+
+  useStageKeydown((event) => {
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.code === "Space") {
+      event.preventDefault();
+      if (!event.repeat) setPaused(!paused);
+    } else if (event.key === "Escape" && following) {
+      follow(null);
+    }
+  });
+
+  const shown = following ?? hovered;
+
+  return (
+    <div className="relative h-full w-full">
+      <div ref={containerRef} className="absolute inset-0" />
+      {failed ? (
+        <SketchStatus>webgl is unavailable, so the solar system cannot be drawn</SketchStatus>
+      ) : (
+        <SketchControls>
+          <ControlGroup>
+            <Readout label="date">{clock}</Readout>
+            <Field label="set date" htmlFor={dateFieldId}>
+              <Input
+                id={dateFieldId}
+                value={dateDraft ?? formatDay(epochMs)}
+                placeholder="yyyy-mm-dd"
+                autoComplete="off"
+                spellCheck={false}
+                onChange={(event) => setDateDraft(event.target.value)}
+                onBlur={commitDateDraft}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") commitDateDraft();
+                  else if (event.key === "Escape") setDateDraft(null);
+                }}
+              />
+            </Field>
+            <Actions>
+              <Action onClick={() => restartAt(Date.now(), null)}>today</Action>
+              <Action onClick={() => shiftDays(-30)}>−30 days</Action>
+              <Action onClick={() => shiftDays(30)}>+30 days</Action>
+            </Actions>
+          </ControlGroup>
+          <ControlGroup>
+            <SliderField
+              label="speed"
+              value={step}
+              min={0}
+              max={SPEEDS.length - 1}
+              format={(index) => SPEEDS[index].label}
+              onChange={(index) => setSettings((saved) => ({ ...saved, speed: SPEEDS[index].days }))}
+            />
+            <Switch
+              checked={settings.orbits}
+              onCheckedChange={(orbits) => setSettings((saved) => ({ ...saved, orbits }))}>
+              orbits
+            </Switch>
+          </ControlGroup>
+          <ControlGroup>
+            <Hint>drag to orbit · right-drag to pan · scroll to zoom · click a body to follow it</Hint>
+            <Hint>keys: space pause · esc unfollow</Hint>
+          </ControlGroup>
+          {shown && (
+            <BodyFacts
+              name={shown}
+              following={following !== null}
+              onFollow={(body) => follow(body)}
+              onUnfollow={() => follow(null)}
+            />
+          )}
+        </SketchControls>
+      )}
+    </div>
+  );
 }

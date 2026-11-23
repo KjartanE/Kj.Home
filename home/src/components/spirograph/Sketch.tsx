@@ -1,104 +1,63 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import SpirographScene from "@/components/spirograph/SpirographScene";
-import { Controls } from "@/components/spirograph/Controls";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { SketchControls, SketchStatus } from "@/components/shell/session";
+import { useSavedState } from "@/hooks/useSavedState";
+import { Controls } from "./Controls";
+import { SpirographScene } from "./SpirographScene";
+import { DEFAULT_PARAMS, type SpirographParams } from "./types";
 
-import { DEFAULT_PARAMS, type SpirographParams } from "@/components/spirograph/types";
-import { BUILT_IN_PRESETS } from "@/components/spirograph/presets";
-import { getSaveable, loadSavedPresets, saveSavedPresets, type SavedPresets } from "@/components/spirograph/storage";
-import { downloadGCode } from "@/components/spirograph/gcode";
+/** How long a status line ("copied settings", an error) stays in the Rail, unless the next one replaces it. */
+const STATUS_MS = 5000;
+
+function useStatusLine(): [string | null, (message: string | null) => void] {
+  const [status, setStatus] = useState<string | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const mounted = useRef(false);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      clearTimeout(timer.current);
+    };
+  }, []);
+
+  const say = useCallback((message: string | null) => {
+    if (!mounted.current) return;
+    clearTimeout(timer.current);
+    setStatus(message);
+    if (message) timer.current = setTimeout(() => setStatus(null), STATUS_MS);
+  }, []);
+
+  return [status, say];
+}
 
 export default function SpirographSketch() {
-  const [params, setParams] = useState<SpirographParams>(DEFAULT_PARAMS);
-  const [savedPresets, setSavedPresets] = useState<SavedPresets>({});
+  const [params, setParams] = useSavedState("spirograph", DEFAULT_PARAMS, 1);
+  const [status, say] = useStatusLine();
 
-  // Load saved presets after mount (localStorage is client-only).
-  useEffect(() => {
-    setSavedPresets(loadSavedPresets());
-  }, []);
-
-  const onChange = useCallback(<K extends keyof SpirographParams>(key: K, value: SpirographParams[K]) => {
-    setParams((prev) => ({ ...prev, [key]: value }));
-  }, []);
-
-  const onLoadPreset = useCallback(
-    (name: string) => {
-      const preset = BUILT_IN_PRESETS[name] ?? savedPresets[name];
-      if (!preset) return;
-      setParams((prev) => ({ ...prev, ...preset }));
+  const set = useCallback(
+    <K extends keyof SpirographParams>(key: K, value: SpirographParams[K]) => {
+      setParams((prev) => ({ ...prev, [key]: value }));
     },
-    [savedPresets]
+    [setParams]
   );
 
-  const onSavePreset = useCallback(() => {
-    const name = typeof window !== "undefined" ? window.prompt("Preset name:") : null;
-    if (!name) return;
-    const trimmed = name.trim();
-    if (!trimmed) return;
-    const next = { ...savedPresets, [trimmed]: getSaveable(params) };
-    setSavedPresets(next);
-    saveSavedPresets(next);
-  }, [params, savedPresets]);
-
-  const onDeletePreset = useCallback(() => {
-    const names = Object.keys(savedPresets);
-    if (names.length === 0) {
-      window.alert("No saved presets.");
-      return;
-    }
-    const name = window.prompt(`Delete which preset?\n\n${names.join("\n")}`);
-    if (!name) return;
-    if (!(name in savedPresets)) {
-      window.alert("Preset not found.");
-      return;
-    }
-    const next = { ...savedPresets };
-    delete next[name];
-    setSavedPresets(next);
-    saveSavedPresets(next);
-  }, [savedPresets]);
-
-  const onExportJSON = useCallback(() => {
-    const json = JSON.stringify(getSaveable(params), null, 2);
-    if (typeof navigator !== "undefined" && navigator.clipboard) {
-      navigator.clipboard.writeText(json).catch(() => {
-        window.prompt("Copy settings JSON:", json);
-      });
-    } else {
-      window.prompt("Copy settings JSON:", json);
-    }
-  }, [params]);
-
-  const onImportJSON = useCallback(() => {
-    const input = window.prompt("Paste settings JSON:");
-    if (!input) return;
-    try {
-      const parsed = JSON.parse(input) as Partial<SpirographParams>;
-      setParams((prev) => ({ ...prev, ...parsed }));
-    } catch {
-      window.alert("Invalid JSON.");
-    }
-  }, []);
-
-  const onExportGCode = useCallback(() => {
-    downloadGCode(params);
-  }, [params]);
+  const apply = useCallback(
+    (settings: Partial<SpirographParams>) => {
+      setParams((prev) => ({ ...prev, ...settings }));
+    },
+    [setParams]
+  );
 
   return (
     <>
       <SpirographScene params={params} />
-      <Controls
-        params={params}
-        onChange={onChange}
-        savedPresets={savedPresets}
-        onLoadPreset={onLoadPreset}
-        onSavePreset={onSavePreset}
-        onDeletePreset={onDeletePreset}
-        onExportJSON={onExportJSON}
-        onImportJSON={onImportJSON}
-        onExportGCode={onExportGCode}
-      />
+      {status && <SketchStatus>{status}</SketchStatus>}
+      <SketchControls>
+        <Controls params={params} set={set} apply={apply} say={say} />
+      </SketchControls>
     </>
   );
 }

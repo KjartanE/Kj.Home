@@ -1,314 +1,54 @@
 "use client";
 
-import { AudioAnalyzer } from "@/lib/three/audio";
-import butterchurn from "butterchurn";
-import isButterchurnSupported from "butterchurn/lib/isSupported.min";
-import { useRef, useState, useEffect, useCallback } from "react";
-import butterchurnPresets from "butterchurn-presets";
-import { ButterchurnControls } from "./ButterchurnControls";
-import { Visualizer } from "@/components/butterchurn/types";
+import { useEffect, useRef } from "react";
+import { usePausedRef } from "@/components/shell/session";
+import type { Capture } from "@/lib/three/audio";
+import { startMilkdrop, type Milkdrop } from "./visualizer";
 
-export default function ButterchurnScene() {
-  // Move the browser check to a state to avoid hydration issues
-  const [isBrowserSupported, setIsBrowserSupported] = useState(false);
+interface ButterchurnSceneProps {
+  capture: Capture;
+  preset: string;
+  cycle: boolean;
+  /** Cycling moved on to `name` by itself. */
+  onCycle: (name: string) => void;
+  /** Butterchurn couldn't start here. */
+  onFail: (status: string) => void;
+}
 
-  // Check browser support on mount
+/** Butterchurn playing one capture, filling the frame. */
+export default function ButterchurnScene({ capture, preset, cycle, onCycle, onFail }: ButterchurnSceneProps) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const milkdropRef = useRef<Milkdrop | null>(null);
+  const pausedRef = usePausedRef();
+  // The latest props, for the render loop and the start-up below, which only rerun for a new capture.
+  const latest = useRef({ preset, cycle, onCycle, onFail });
   useEffect(() => {
-    setIsBrowserSupported(isButterchurnSupported());
-  }, []);
-
-  const [isCapturing, setIsCapturing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const analyzerRef = useRef<AudioAnalyzer | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const visualizerRef = useRef<Visualizer>(null);
-  const animationFrameRef = useRef<number | null>(null);
-  const [currentPresetIndex, setCurrentPresetIndex] = useState(22);
-  const presetsRef = useRef<Record<string, any>>({});
+    latest.current = { preset, cycle, onCycle, onFail };
+  });
 
   useEffect(() => {
-    // Clean up on unmount
-    return () => {
-      if (animationFrameRef.current) {
-        cancelAnimationFrame(animationFrameRef.current);
-        animationFrameRef.current = null;
-      }
-
-      // Properly dispose of the visualizer
-      if (visualizerRef.current) {
-        try {
-          // Disconnect audio sources if they exist
-          if (visualizerRef.current.audio && visualizerRef.current.audio.source) {
-            // Disconnect the audio source
-            visualizerRef.current.audio.source.disconnect();
-          }
-
-          // Dispose of the visualizer
-          // Note: The Visualizer interface doesn't have a dispose method,
-          // but we'll check if it exists at runtime
-          if (typeof (visualizerRef.current as any).dispose === "function") {
-            (visualizerRef.current as any).dispose();
-          }
-          visualizerRef.current = null;
-        } catch (err) {
-          console.error("Error disposing visualizer:", err);
-        }
-      }
-
-      // Dispose of the audio analyzer
-      if (analyzerRef.current) {
-        analyzerRef.current.dispose();
-        analyzerRef.current = null;
-      }
-
-      // Reset state
-      setIsCapturing(false);
-      setError(null);
-    };
-  }, []);
-
-  const loadNextPreset = useCallback(() => {
-    if (!visualizerRef.current) return;
-
-    const presetKeys = Object.keys(presetsRef.current);
-    const nextIndex = (currentPresetIndex + 1) % presetKeys.length;
-    const nextPreset = presetsRef.current[presetKeys[nextIndex]];
-
-    visualizerRef.current.loadPreset(nextPreset, 0.0);
-    setCurrentPresetIndex(nextIndex);
-  }, [currentPresetIndex]);
-
-  const loadPreviousPreset = useCallback(() => {
-    if (!visualizerRef.current) return;
-
-    const presetKeys = Object.keys(presetsRef.current);
-    const previousIndex = (currentPresetIndex - 1 + presetKeys.length) % presetKeys.length;
-    const previousPreset = presetsRef.current[presetKeys[previousIndex]];
-
-    visualizerRef.current.loadPreset(previousPreset, 0.0);
-    setCurrentPresetIndex(previousIndex);
-  }, [currentPresetIndex]);
-
-  const loadRandomPreset = useCallback(() => {
-    if (!visualizerRef.current) return;
-
-    const presetKeys = Object.keys(presetsRef.current);
-    const randomIndex = Math.floor(Math.random() * presetKeys.length);
-    const randomPreset = presetsRef.current[presetKeys[randomIndex]];
-
-    visualizerRef.current.loadPreset(randomPreset, 0.0);
-    setCurrentPresetIndex(randomIndex);
-  }, []);
-
-  const updateVisualizerSize = useCallback(() => {
-    if (!visualizerRef.current || !canvasRef.current || !window) return;
-
-    // Check if we're in fullscreen mode
-    const isFullscreen = !!document.fullscreenElement;
-
-    // In fullscreen mode, use the entire viewport
-    if (isFullscreen) {
-      const width = window.innerWidth;
-      const height = window.innerHeight;
-
-      // Update canvas dimensions to fill the entire viewport
-      canvasRef.current.width = width;
-      canvasRef.current.height = height;
-
-      // Update visualizer size
-      visualizerRef.current.setRendererSize(width, height);
+    const container = containerRef.current;
+    if (!container) return;
+    const milkdrop = startMilkdrop(container, capture, {
+      preset: latest.current.preset,
+      isPaused: () => pausedRef.current,
+      isCycling: () => latest.current.cycle,
+      onCycle: (name) => latest.current.onCycle(name)
+    });
+    if (!milkdrop) {
+      latest.current.onFail("Butterchurn needs WebGL2, which isn't available here");
       return;
     }
-
-    // Non-fullscreen mode - use the original sizing logic
-    const availableWidth = window.innerWidth;
-    const availableHeight = window.innerHeight;
-
-    // Check if we're on a mobile device
-    const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
-
-    // For mobile devices, use a different approach
-    if (isMobile) {
-      // On mobile, use the full available space
-      const width = availableWidth;
-      const height = availableHeight;
-
-      // Update canvas dimensions
-      canvasRef.current.width = width;
-      canvasRef.current.height = height;
-
-      // Update visualizer size
-      visualizerRef.current.setRendererSize(width, height);
-      return;
-    }
-
-    // Desktop mode - use the original sizing logic
-    // Use 16:9 aspect ratio
-    const aspectRatio = 16 / 9;
-
-    // Target a more reasonable base size
-    const baseWidth = Math.min(1920, availableWidth);
-    const baseHeight = Math.min(1080, availableHeight);
-
-    let width = baseWidth;
-    let height = baseWidth / aspectRatio;
-
-    // If height is too big, scale based on height
-    if (height > availableHeight) {
-      height = baseHeight;
-      width = height * aspectRatio;
-    }
-
-    // Update canvas dimensions
-    canvasRef.current.width = width;
-    canvasRef.current.height = height;
-
-    // Update visualizer size
-    visualizerRef.current.setRendererSize(width, height);
-  }, []);
-
-  const startAudioCapture = async () => {
-    if (!window) return;
-
-    try {
-      // Increase FFT size for better frequency resolution
-      const analyzer = new AudioAnalyzer(4096); // Increased from 4096
-      analyzerRef.current = analyzer;
-      await analyzer.initializeSystemAudio();
-
-      if (!canvasRef.current || !analyzer.audioContext) {
-        throw new Error("Canvas or AudioContext not initialized");
-      }
-
-      // Get current dimensions
-      const width = window.innerWidth;
-      const height = window.innerHeight;
-
-      visualizerRef.current = butterchurn.createVisualizer(analyzer.audioContext, canvasRef.current, {
-        width: width,
-        height: height,
-        pixelRatio: window.devicePixelRatio || 1,
-        // Add these settings to make it more responsive
-        meshWidth: 96, // Increased mesh resolution
-        meshHeight: 54,
-        textureRatio: 2 // Increased texture quality,
-      });
-
-      // Update size after creation
-      updateVisualizerSize();
-
-      // Store all presets in ref for later use
-      presetsRef.current = butterchurnPresets.getPresets();
-      const presetKeys = Object.keys(presetsRef.current);
-
-      // Load initial preset
-      const initialPreset = presetsRef.current[presetKeys[currentPresetIndex]];
-      if (analyzer.stream) {
-        visualizerRef.current?.connectAudio(analyzer.audioContext.createMediaStreamSource(analyzer.stream));
-      }
-
-      if (visualizerRef.current) {
-        visualizerRef.current.loadPreset(initialPreset, 0.0);
-      }
-
-      // Start rendering
-      const render = () => {
-        if (!visualizerRef.current || !analyzerRef.current) return;
-
-        visualizerRef.current.render();
-
-        animationFrameRef.current = requestAnimationFrame(render);
-      };
-
-      render();
-      setIsCapturing(true);
-      setError(null);
-    } catch (err) {
-      console.error("Error starting audio capture:", err);
-      setError(
-        "Could not access audio. Please ensure you have granted microphone permissions and are using a supported browser (Chrome/Edge recommended)."
-      );
-    }
-  };
-
-  // Add resize listener
-  useEffect(() => {
-    if (!window) return;
-
-    window.addEventListener("resize", updateVisualizerSize);
-
-    // Also listen for fullscreen changes to update the canvas size
-    const handleFullscreenChange = () => {
-      updateVisualizerSize();
-    };
-
-    document.addEventListener("fullscreenchange", handleFullscreenChange);
-
-    // Add orientation change listener for mobile devices
-    const handleOrientationChange = () => {
-      // Small delay to ensure the browser has updated dimensions
-      setTimeout(updateVisualizerSize, 100);
-    };
-
-    window.addEventListener("orientationchange", handleOrientationChange);
-
+    milkdropRef.current = milkdrop;
     return () => {
-      window.removeEventListener("resize", updateVisualizerSize);
-      document.removeEventListener("fullscreenchange", handleFullscreenChange);
-      window.removeEventListener("orientationchange", handleOrientationChange);
+      milkdropRef.current = null;
+      milkdrop.dispose();
     };
-  }, [updateVisualizerSize]);
+  }, [capture, pausedRef]);
 
-  // Early return if not supported
-  if (!isBrowserSupported) {
-    return <div>Butterchurn is not supported in this browser</div>;
-  }
+  useEffect(() => {
+    milkdropRef.current?.show(preset);
+  }, [preset]);
 
-  return (
-    <div className="fixed inset-0 flex items-center justify-center overflow-hidden">
-      <div className="relative flex h-full w-full items-center justify-center">
-        <canvas
-          ref={canvasRef}
-          className="h-full max-h-full w-full max-w-full object-contain"
-          style={{ touchAction: "none" }}
-        />
-      </div>
-
-      <ButterchurnControls
-        isCapturing={isCapturing}
-        onNextPreset={loadNextPreset}
-        onPreviousPreset={loadPreviousPreset}
-        onRandomPreset={loadRandomPreset}
-      />
-
-      {error && (
-        <div className="absolute top-4 left-1/2 z-60 -translate-x-1/2 transform rounded bg-red-500 px-4 py-2 text-white">
-          {error}
-        </div>
-      )}
-
-      <div
-        className={`absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 transition-opacity duration-300 ${
-          isCapturing ? "pointer-events-none opacity-0" : "opacity-100"
-        }`}>
-        <div className="max-w-md px-4 text-center">
-          <h2 className="mb-2 text-xl font-semibold">Butterchurn</h2>
-          <p className="mb-4 text-sm text-gray-600 dark:text-gray-400">
-            To visualize audio, you&apos;ll need to:
-            <br />
-            1. Click &quot;Start Audio Capture&quot;
-            <br />
-            2. Grant audio permissions when prompted
-            <br />
-            3. For best results, use Chrome or Edge browser
-          </p>
-        </div>
-        <button
-          onClick={startAudioCapture}
-          className="rounded bg-blue-500 px-6 py-3 text-lg text-white transition-colors hover:bg-blue-600">
-          Start Audio Capture
-        </button>
-      </div>
-    </div>
-  );
+  return <div ref={containerRef} className="absolute inset-0" />;
 }

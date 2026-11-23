@@ -1,6 +1,17 @@
 export type AnimationMode = "Draw" | "Complete" | "Animate Phase" | "Animate Offset" | "Animate Scale" | "Animate All";
 
+export const ANIMATION_MODES: readonly AnimationMode[] = [
+  "Draw",
+  "Complete",
+  "Animate Phase",
+  "Animate Offset",
+  "Animate Scale",
+  "Animate All"
+];
+
 export type LoopMode = "Once" | "Loop" | "Ping-Pong";
+
+export const LOOP_MODES: readonly LoopMode[] = ["Once", "Loop", "Ping-Pong"];
 
 export interface Arm {
   radius: number;
@@ -38,7 +49,6 @@ export interface SpirographParams {
   animLoopMode: LoopMode;
   holdAtEnd: number;
   duration: number; // seconds
-  paused: boolean;
 
   animPhaseFrom: number;
   animPhaseTo: number;
@@ -98,7 +108,6 @@ export const DEFAULT_PARAMS: SpirographParams = {
   animLoopMode: "Once",
   holdAtEnd: 0.3,
   duration: 20,
-  paused: false,
 
   animPhaseFrom: 0,
   animPhaseTo: Math.PI * 2,
@@ -126,6 +135,64 @@ export const DEFAULT_PARAMS: SpirographParams = {
   gcodeMargin: 10,
   gcodeOptimize: true,
   gcodePointSkip: 5
+};
+
+/** The settings that are numbers. */
+export type NumericParam = {
+  [K in keyof SpirographParams]: SpirographParams[K] extends number ? K : never;
+}[keyof SpirographParams];
+
+export interface ParamRange {
+  min: number;
+  max: number;
+  step: number;
+}
+
+const PHASE: ParamRange = { min: -Math.PI * 2, max: Math.PI * 2, step: 0.01 };
+const SCALE: ParamRange = { min: -0.1, max: 0.1, step: 0.0001 };
+const OFFSET: ParamRange = { min: -50, max: 50, step: 0.1 };
+
+/** Each number's slider range. Settings from outside (pasted JSON, saved presets) are clamped to it. */
+export const PARAM_RANGES: Record<NumericParam, ParamRange> = {
+  arm1Radius: { min: 1, max: 600, step: 1 },
+  arm1Speed: { min: -50, max: 50, step: 1 },
+  arm1Phase: PHASE,
+  arm2Radius: { min: 1, max: 500, step: 1 },
+  arm2Speed: { min: -80, max: 80, step: 1 },
+  arm2Phase: PHASE,
+  arm3Radius: { min: 1, max: 400, step: 1 },
+  arm3Speed: { min: -100, max: 100, step: 1 },
+  arm3Phase: PHASE,
+  arm4Radius: { min: 1, max: 300, step: 1 },
+  arm4Speed: { min: -150, max: 150, step: 1 },
+  arm4Phase: PHASE,
+
+  radialOffset: OFFSET,
+  phaseOffset: { min: -90, max: 90, step: 0.1 },
+  scaleOffset: SCALE,
+
+  holdAtEnd: { min: 0, max: 0.5, step: 0.01 },
+  duration: { min: 1, max: 60, step: 1 },
+  animPhaseFrom: { min: 0, max: Math.PI * 2, step: 0.001 },
+  animPhaseTo: { min: 0, max: Math.PI * 2, step: 0.001 },
+  animOffsetFrom: OFFSET,
+  animOffsetTo: OFFSET,
+  animScaleFrom: SCALE,
+  animScaleTo: SCALE,
+
+  rotations: { min: 1, max: 100, step: 1 },
+
+  lineWidth: { min: 0.1, max: 20, step: 0.1 },
+  mechanismAlpha: { min: 0, max: 1, step: 0.01 },
+
+  gcodeWidth: { min: 50, max: 500, step: 1 },
+  gcodeHeight: { min: 50, max: 500, step: 1 },
+  gcodeFeedRate: { min: 100, max: 5000, step: 50 },
+  gcodeTravelSpeed: { min: 500, max: 10000, step: 100 },
+  gcodePenUpZ: { min: 0, max: 10, step: 0.5 },
+  gcodePenDownZ: { min: -2, max: 5, step: 0.1 },
+  gcodeMargin: { min: 0, max: 50, step: 1 },
+  gcodePointSkip: { min: 1, max: 20, step: 1 }
 };
 
 export const SAVEABLE_KEYS: ReadonlyArray<keyof SpirographParams> = [

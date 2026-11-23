@@ -1,22 +1,11 @@
-"use client";
-
-import { useEffect, useRef } from "react";
 import * as THREE from "three";
-import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import { PLANETS } from "./bodies";
-import { auToScene, dateToJD, heliocentricAU } from "./kepler";
+import { auToScene, heliocentricAU } from "./kepler";
 import type { PlanetDef } from "./types";
 
-interface SolarSceneProps {
-  epoch: Date;
-  daysPerSecond: number;
-  paused: boolean;
-  showOrbits: boolean;
-  focusedBody: string | null;
-  onHover: (name: string | null) => void;
-  onSelect: (name: string | null) => void;
-  onTimeChange: (date: Date) => void;
-}
+/**
+ * The scene's objects. Each builder returns what it made plus a `dispose` that frees every
+ * geometry, material and texture it created, so the scene can tear down without leaks.
+ */
 
 // Visual scale: sun radius in scene units.
 const SUN_RADIUS = 3;
@@ -71,7 +60,7 @@ function makeStarTexture(): THREE.Texture {
   return tex;
 }
 
-function makeStarfield(): THREE.Points {
+export function buildStarfield(): { points: THREE.Points; dispose: () => void } {
   const count = 3500;
   const positions = new Float32Array(count * 3);
   const colors = new Float32Array(count * 3);
@@ -93,19 +82,34 @@ function makeStarfield(): THREE.Points {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+  const texture = makeStarTexture();
   const mat = new THREE.PointsMaterial({
     size: 1.8,
-    map: makeStarTexture(),
+    map: texture,
     transparent: true,
     vertexColors: true,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     sizeAttenuation: false
   });
-  return new THREE.Points(geo, mat);
+  return {
+    points: new THREE.Points(geo, mat),
+    dispose: () => {
+      geo.dispose();
+      mat.dispose();
+      texture.dispose();
+    }
+  };
 }
 
-function makeSun(): { group: THREE.Group; dispose: () => void } {
+export interface Sun {
+  group: THREE.Group;
+  /** The photosphere: the part a click can hit. */
+  core: THREE.Mesh;
+  dispose: () => void;
+}
+
+export function buildSun(): Sun {
   const group = new THREE.Group();
   group.name = "Sun";
   group.userData.body = "Sun";
@@ -134,10 +138,8 @@ function makeSun(): { group: THREE.Group; dispose: () => void } {
   const sunTex = new THREE.CanvasTexture(texCanvas);
   sunTex.colorSpace = THREE.SRGBColorSpace;
 
-  const core = new THREE.Mesh(
-    new THREE.SphereGeometry(SUN_RADIUS, 64, 32),
-    new THREE.MeshBasicMaterial({ map: sunTex })
-  );
+  const coreMat = new THREE.MeshBasicMaterial({ map: sunTex });
+  const core = new THREE.Mesh(new THREE.SphereGeometry(SUN_RADIUS, 64, 32), coreMat);
   core.name = "Sun";
   core.userData.body = "Sun";
   group.add(core);
@@ -192,9 +194,10 @@ function makeSun(): { group: THREE.Group; dispose: () => void } {
 
   return {
     group,
+    core,
     dispose: () => {
       core.geometry.dispose();
-      (core.material as THREE.Material).dispose();
+      coreMat.dispose();
       sunTex.dispose();
       innerCorona.geometry.dispose();
       innerCoronaMat.dispose();
@@ -258,23 +261,24 @@ function makeRingTexture(): THREE.Texture {
   return tex;
 }
 
-interface PlanetInstance {
+export interface MoonInstance {
+  name: string;
+  mesh: THREE.Mesh;
+  displayDistance: number;
+  periodSec: number;
+  /** Starting angle, so moons of one planet don't stack. */
+  phase: number;
+}
+
+export interface PlanetInstance {
   def: PlanetDef;
   group: THREE.Group;
-  tiltGroup: THREE.Group;
   planetMesh: THREE.Mesh;
-  moons: Array<{
-    name: string;
-    group: THREE.Group;
-    mesh: THREE.Mesh;
-    displayDistance: number;
-    periodSec: number;
-  }>;
-  orbitLine?: THREE.Line;
+  moons: MoonInstance[];
   dispose: () => void;
 }
 
-function buildPlanet(def: PlanetDef): PlanetInstance {
+export function buildPlanet(def: PlanetDef): PlanetInstance {
   const group = new THREE.Group();
   group.name = def.name;
 
@@ -353,7 +357,7 @@ function buildPlanet(def: PlanetDef): PlanetInstance {
   }
 
   // Moons
-  const moons = def.moons.map((m) => {
+  const moons = def.moons.map((m): MoonInstance => {
     const moonGroup = new THREE.Group();
     moonGroup.name = `${def.name}/${m.name}-pivot`;
     group.add(moonGroup);
@@ -373,17 +377,16 @@ function buildPlanet(def: PlanetDef): PlanetInstance {
 
     return {
       name: m.name,
-      group: moonGroup,
       mesh: mmesh,
       displayDistance: m.displayDistance,
-      periodSec: m.displayPeriodSec
+      periodSec: m.displayPeriodSec,
+      phase: m.name.charCodeAt(0) * 0.37
     };
   });
 
   return {
     def,
     group,
-    tiltGroup,
     planetMesh,
     moons,
     dispose: () => disposers.forEach((d) => d())
@@ -410,267 +413,17 @@ function buildOrbitLine(def: PlanetDef, jd: number): THREE.Line {
   return new THREE.Line(geo, mat);
 }
 
-export default function SolarScene({
-  epoch,
-  daysPerSecond,
-  paused,
-  showOrbits,
-  focusedBody,
-  onHover,
-  onSelect,
-  onTimeChange
-}: SolarSceneProps) {
-  const containerRef = useRef<HTMLDivElement>(null);
-
-  // Mutable refs so the RAF loop sees the latest values without rebuild.
-  const propsRef = useRef({ epoch, daysPerSecond, paused, showOrbits, focusedBody });
-  propsRef.current = { epoch, daysPerSecond, paused, showOrbits, focusedBody };
-  const callbacksRef = useRef({ onHover, onSelect, onTimeChange });
-  callbacksRef.current = { onHover, onSelect, onTimeChange };
-
-  // Sim-clock: the simulated Date drifts from `epoch` by daysPerSecond over wall time.
-  const simStateRef = useRef({ baseEpochMs: epoch.getTime(), elapsedSimDays: 0, lastEpochRef: epoch.getTime() });
-
-  // When the epoch prop changes, reset sim clock.
-  useEffect(() => {
-    simStateRef.current.baseEpochMs = epoch.getTime();
-    simStateRef.current.elapsedSimDays = 0;
-    simStateRef.current.lastEpochRef = epoch.getTime();
-  }, [epoch]);
-
-  useEffect(() => {
-    const container = containerRef.current;
-    if (!container) return;
-
-    const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x04060d);
-
-    const camera = new THREE.PerspectiveCamera(60, container.clientWidth / container.clientHeight, 0.1, 2000);
-    camera.position.set(0, 28, 52);
-
-    const renderer = new THREE.WebGLRenderer({ antialias: true });
-    renderer.setPixelRatio(window.devicePixelRatio);
-    renderer.setSize(container.clientWidth, container.clientHeight);
-    renderer.outputColorSpace = THREE.SRGBColorSpace;
-    container.appendChild(renderer.domElement);
-
-    const controls = new OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = true;
-    controls.dampingFactor = 0.06;
-    controls.minDistance = 6;
-    controls.maxDistance = 400;
-    controls.target.set(0, 0, 0);
-
-    // Starfield
-    const stars = makeStarfield();
-    scene.add(stars);
-
-    // Sun
-    const sun = makeSun();
-    scene.add(sun.group);
-
-    // Ambient fill so dark sides aren't pure black
-    scene.add(new THREE.AmbientLight(0xffffff, 0.08));
-    const sunLight = new THREE.PointLight(0xffeecc, 2.2, 0, 0);
-    sun.group.add(sunLight);
-
-    // Planets
-    const instances: PlanetInstance[] = PLANETS.map((def) => {
-      const inst = buildPlanet(def);
-      scene.add(inst.group);
-      return inst;
-    });
-
-    // Orbit lines computed at the provided epoch
-    const orbitsGroup = new THREE.Group();
-    scene.add(orbitsGroup);
-    const rebuildOrbits = (jd: number) => {
-      while (orbitsGroup.children.length) {
-        const c = orbitsGroup.children[0];
-        orbitsGroup.remove(c);
-        if (c instanceof THREE.Line) {
-          c.geometry.dispose();
-          (c.material as THREE.Material).dispose();
-        }
-      }
-      instances.forEach((inst) => {
-        const line = buildOrbitLine(inst.def, jd);
-        inst.orbitLine = line;
-        orbitsGroup.add(line);
-      });
-    };
-    rebuildOrbits(dateToJD(epoch));
-
-    // Raycasting
-    const raycaster = new THREE.Raycaster();
-    const pointer = new THREE.Vector2();
-    let hoverName: string | null = null;
-
-    // Collect pickable meshes (planets + moons + sun)
-    const pickables: THREE.Object3D[] = [sun.group.children[0]]; // core sphere
-    instances.forEach((inst) => {
-      pickables.push(inst.planetMesh);
-      inst.moons.forEach((m) => pickables.push(m.mesh));
-    });
-
-    const pick = (event: PointerEvent): string | null => {
-      const rect = renderer.domElement.getBoundingClientRect();
-      pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
-      pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
-      raycaster.setFromCamera(pointer, camera);
-      const hits = raycaster.intersectObjects(pickables, false);
-      if (!hits.length) return null;
-      const h = hits[0].object;
-      return (h.userData.body as string | undefined) ?? null;
-    };
-
-    const onPointerMove = (e: PointerEvent) => {
-      const name = pick(e);
-      if (name !== hoverName) {
-        hoverName = name;
-        callbacksRef.current.onHover(name);
-        renderer.domElement.style.cursor = name ? "pointer" : "default";
-      }
-    };
-    const onPointerDown = (e: PointerEvent) => {
-      // Ignore drags from OrbitControls — OrbitControls fires 'change' during drag; we use a small click threshold.
-      const startX = e.clientX;
-      const startY = e.clientY;
-      const handleUp = (up: PointerEvent) => {
-        window.removeEventListener("pointerup", handleUp);
-        const dx = up.clientX - startX;
-        const dy = up.clientY - startY;
-        if (dx * dx + dy * dy < 16) {
-          const name = pick(up);
-          callbacksRef.current.onSelect(name);
-        }
-      };
-      window.addEventListener("pointerup", handleUp);
-    };
-
-    renderer.domElement.addEventListener("pointermove", onPointerMove);
-    renderer.domElement.addEventListener("pointerdown", onPointerDown);
-
-    // Animation loop
-    let rafId = 0;
-    let lastMs = performance.now();
-
-    const animate = () => {
-      const now = performance.now();
-      const dtSec = Math.min(0.1, (now - lastMs) / 1000);
-      lastMs = now;
-
-      const props = propsRef.current;
-      if (!props.paused) {
-        simStateRef.current.elapsedSimDays += dtSec * props.daysPerSecond;
-      }
-      const simMs = simStateRef.current.baseEpochMs + simStateRef.current.elapsedSimDays * 86400000;
-      const simDate = new Date(simMs);
-      const jd = dateToJD(simDate);
-
-      // Report time (throttled by rAF cadence)
-      callbacksRef.current.onTimeChange(simDate);
-
-      // Sun rotation
-      sun.group.rotation.y += dtSec * 0.05;
-
-      // Planets
-      instances.forEach((inst) => {
-        const au = heliocentricAU(inst.def.elements, jd);
-        const pos = auToScene(au.x, au.y, au.z);
-        inst.group.position.set(pos.x, pos.y, pos.z);
-
-        // Axial spin — visual-only. Tied to wall time (not sim time) so fast
-        // orbital speeds don't make planets strobe. Still uses real rotation
-        // ratios so Jupiter spins faster than Earth; negative = retrograde.
-        const rotHours = inst.def.facts.rotationHours;
-        if (rotHours !== 0 && !props.paused) {
-          // Reference: Earth (24h) makes one rotation per ~8 wall-seconds at 1×.
-          // Light sqrt scaling with sim speed keeps things lively without strobing.
-          const speedBoost = Math.sqrt(Math.max(1, props.daysPerSecond));
-          const radPerSec = ((2 * Math.PI) / 8) * (24 / rotHours) * speedBoost;
-          inst.planetMesh.rotation.y += radPerSec * dtSec;
-        }
-
-        // Moons: circular orbit parameterized by sim time, not real Kepler.
-        inst.moons.forEach((m) => {
-          const theta = (simStateRef.current.elapsedSimDays / m.periodSec) * 2 * Math.PI + m.name.charCodeAt(0) * 0.37; // phase offset so moons don't stack
-          m.mesh.position.set(Math.cos(theta) * m.displayDistance, 0, Math.sin(theta) * m.displayDistance);
-        });
-      });
-
-      // Orbit visibility
-      orbitsGroup.visible = props.showOrbits;
-
-      // Focus camera on selected body (smooth lerp)
-      if (props.focusedBody) {
-        let target: THREE.Vector3 | null = null;
-        if (props.focusedBody === "Sun") {
-          target = new THREE.Vector3(0, 0, 0);
-        } else {
-          const planet = instances.find((p) => p.def.name === props.focusedBody);
-          if (planet) {
-            target = planet.group.position.clone();
-          } else {
-            // Maybe a moon — find its parent and compute world position
-            for (const p of instances) {
-              const m = p.moons.find((mm) => mm.name === props.focusedBody);
-              if (m) {
-                target = new THREE.Vector3();
-                m.mesh.getWorldPosition(target);
-                break;
-              }
-            }
-          }
-        }
-        if (target) {
-          controls.target.lerp(target, 0.08);
-        }
-      }
-
-      controls.update();
-      renderer.render(scene, camera);
-      rafId = requestAnimationFrame(animate);
-    };
-    rafId = requestAnimationFrame(animate);
-
-    // Resize
-    const onResize = () => {
-      if (!container) return;
-      const w = container.clientWidth;
-      const h = container.clientHeight;
-      camera.aspect = w / h;
-      camera.updateProjectionMatrix();
-      renderer.setSize(w, h);
-    };
-    window.addEventListener("resize", onResize);
-
-    // Cleanup
-    return () => {
-      cancelAnimationFrame(rafId);
-      window.removeEventListener("resize", onResize);
-      renderer.domElement.removeEventListener("pointermove", onPointerMove);
-      renderer.domElement.removeEventListener("pointerdown", onPointerDown);
-      instances.forEach((i) => i.dispose());
-      sun.dispose();
-      (stars.geometry as THREE.BufferGeometry).dispose();
-      (stars.material as THREE.Material).dispose();
-      while (orbitsGroup.children.length) {
-        const c = orbitsGroup.children[0];
-        orbitsGroup.remove(c);
-        if (c instanceof THREE.Line) {
-          c.geometry.dispose();
-          (c.material as THREE.Material).dispose();
-        }
-      }
-      controls.dispose();
-      renderer.dispose();
-      container.removeChild(renderer.domElement);
-    };
-    // We intentionally do not include props in deps — the effect sets up once and
-    // reads current values via propsRef/callbacksRef.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  return <div ref={containerRef} className="absolute inset-0" />;
+/** Every planet's orbit, traced at Julian date `jd`. */
+export function buildOrbits(planets: PlanetDef[], jd: number): { group: THREE.Group; dispose: () => void } {
+  const group = new THREE.Group();
+  const lines = planets.map((def) => buildOrbitLine(def, jd));
+  lines.forEach((line) => group.add(line));
+  return {
+    group,
+    dispose: () =>
+      lines.forEach((line) => {
+        line.geometry.dispose();
+        (line.material as THREE.Material).dispose();
+      })
+  };
 }

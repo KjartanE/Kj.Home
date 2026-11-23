@@ -92,6 +92,15 @@
   contain: layout paint;
 }
 
+/*
+ * When the Stage holds the keyboard its frame thickens: the outline hugs the outside of the 1px border
+ * (on the Paper, so it shows against dark Sketches too) rather than floating as a second frame.
+ */
+[data-stage]:focus-visible {
+  outline: 2px solid var(--color-ink);
+  outline-offset: 0;
+}
+
 [data-stage]:fullscreen {
   border: 0;
   outline: none;

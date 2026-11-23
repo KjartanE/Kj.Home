@@ -5,12 +5,43 @@ export { MAX_ITER };
 export const ITER_SCALE = 2000;
 export const ITER_FLOOR = 512;
 
+const MIN_ZOOM = Number.EPSILON;
+const MAX_ZOOM = 1e28;
+/** How long wheel turns, keys and buttons must stop before the view counts as settled. */
+const SETTLE_MS = 300;
+
+export type Direction = "up" | "down" | "left" | "right";
+
+/** Where the explorer looks: the centre as double-doubles and the zoom (1 shows the whole set). */
+export interface View {
+  centerX: DD;
+  centerY: DD;
+  zoom: number;
+}
+
+const HOME: View = { centerX: [0, 0], centerY: [0, 0], zoom: 1 };
+
+function isDD(value: unknown): value is DD {
+  return Array.isArray(value) && value.length === 2 && value.every((part) => Number.isFinite(part));
+}
+
+/** The view if it can be shown; otherwise the whole set (a saved view may be from an old version or hand-edited). */
+function usable(view: View): View {
+  const { centerX, centerY, zoom } = view;
+  const valid = isDD(centerX) && isDD(centerY) && Number.isFinite(zoom) && zoom >= MIN_ZOOM && zoom <= MAX_ZOOM;
+  return valid ? view : HOME;
+}
+
 /** Iteration budget for a given zoom level. */
 export function iterationBudget(zoom: number): number {
   const log2Zoom = Math.log2(Math.max(zoom, 1));
   return Math.min(MAX_ITER, Math.max(ITER_FLOOR, Math.ceil(ITER_SCALE * log2Zoom + ITER_FLOOR)));
 }
 
+/**
+ * Pan and zoom for the explorer: drag and wheel on the canvas, plus the step commands the Rail
+ * and the keyboard use. Every change glides towards its target and writes the shader's view uniforms.
+ */
 export class MandelbrotControls {
   private currentZoom: number;
   private targetZoom: number;
@@ -20,12 +51,15 @@ export class MandelbrotControls {
   private targetCenterY: DD;
 
   private material: THREE.ShaderMaterial;
-  private container: HTMLElement;
+  private canvas: HTMLCanvasElement;
   private aspect: number;
   private animationFrameId: number | null;
   private isAnimating: boolean;
-  private isDragging: boolean;
-  private lastMousePos: { x: number; y: number };
+  private dragPointerId: number | null;
+  private dragMoved: boolean;
+  private lastPointerPos: { x: number; y: number };
+  private settleTimer: ReturnType<typeof setTimeout> | null;
+  private disposed: boolean;
 
   private orbitCenterX: DD;
   private orbitCenterY: DD;
@@ -41,15 +75,15 @@ export class MandelbrotControls {
    */
   public onRenderRequest?: () => void;
   /**
-   * Fires when the user presses D — owner is expected to flip the shader's
-   * debugMode uniform and issue a render.
+   * Fires with the view the visitor has moved to once they let go: on pointer release after a
+   * drag, or once wheel turns, keys and buttons pause. Never per frame.
    */
-  public onDebugToggle?: () => void;
+  public onSettle?: (view: View) => void;
   public get animating(): boolean {
     return this.isAnimating;
   }
 
-  constructor(material: THREE.ShaderMaterial, container: HTMLElement, aspect: number) {
+  constructor(material: THREE.ShaderMaterial, canvas: HTMLCanvasElement) {
     this.currentZoom = 1.0;
     this.targetZoom = 1.0;
     this.centerX = ddFrom(0);
@@ -61,18 +95,20 @@ export class MandelbrotControls {
     this.orbitZoom = 1.0;
     this.orbitIter = ITER_FLOOR;
     this.material = material;
-    this.container = container;
-    this.aspect = aspect;
+    this.canvas = canvas;
+    this.aspect = 1;
     this.animationFrameId = null;
     this.isAnimating = false;
-    this.isDragging = false;
-    this.lastMousePos = { x: 0, y: 0 };
+    this.dragPointerId = null;
+    this.dragMoved = false;
+    this.lastPointerPos = { x: 0, y: 0 };
+    this.settleTimer = null;
+    this.disposed = false;
 
     this.handleWheel = this.handleWheel.bind(this);
-    this.handleMouseDown = this.handleMouseDown.bind(this);
-    this.handleMouseMove = this.handleMouseMove.bind(this);
-    this.handleMouseUp = this.handleMouseUp.bind(this);
-    this.handleKeyDown = this.handleKeyDown.bind(this);
+    this.handlePointerDown = this.handlePointerDown.bind(this);
+    this.handlePointerMove = this.handlePointerMove.bind(this);
+    this.handlePointerEnd = this.handlePointerEnd.bind(this);
     this.animate = this.animate.bind(this);
   }
 
@@ -174,27 +210,61 @@ export class MandelbrotControls {
   }
 
   init() {
-    this.container.addEventListener("wheel", this.handleWheel, { passive: false });
-    this.container.addEventListener("mousedown", this.handleMouseDown);
-    window.addEventListener("mousemove", this.handleMouseMove);
-    window.addEventListener("mouseup", this.handleMouseUp);
-    window.addEventListener("keydown", this.handleKeyDown);
+    this.canvas.addEventListener("wheel", this.handleWheel, { passive: false });
+    this.canvas.addEventListener("pointerdown", this.handlePointerDown);
+    // The canvas captures the dragging pointer, so moves and the release reach it even outside the Stage.
+    this.canvas.addEventListener("pointermove", this.handlePointerMove);
+    this.canvas.addEventListener("pointerup", this.handlePointerEnd);
+    this.canvas.addEventListener("pointercancel", this.handlePointerEnd);
+    this.canvas.addEventListener("lostpointercapture", this.handlePointerEnd);
+    this.canvas.style.cursor = "crosshair";
+    // Touch drags pan the view instead of scrolling or zooming the page.
+    this.canvas.style.touchAction = "none";
     this.updateUniforms();
   }
 
   cleanup() {
-    this.container.removeEventListener("wheel", this.handleWheel);
-    this.container.removeEventListener("mousedown", this.handleMouseDown);
-    window.removeEventListener("mousemove", this.handleMouseMove);
-    window.removeEventListener("mouseup", this.handleMouseUp);
-    window.removeEventListener("keydown", this.handleKeyDown);
+    this.disposed = true;
+    this.canvas.removeEventListener("wheel", this.handleWheel);
+    this.canvas.removeEventListener("pointerdown", this.handlePointerDown);
+    this.canvas.removeEventListener("pointermove", this.handlePointerMove);
+    this.canvas.removeEventListener("pointerup", this.handlePointerEnd);
+    this.canvas.removeEventListener("pointercancel", this.handlePointerEnd);
+    this.canvas.removeEventListener("lostpointercapture", this.handlePointerEnd);
     if (this.animationFrameId !== null) cancelAnimationFrame(this.animationFrameId);
+    this.animationFrameId = null;
+    this.isAnimating = false;
+    if (this.settleTimer !== null) clearTimeout(this.settleTimer);
+    this.settleTimer = null;
+  }
+
+  /** The canvas's width over its height; the wheel needs it to zoom about the cursor. */
+  public setAspect(aspect: number) {
+    this.aspect = aspect;
+  }
+
+  /** Jumps straight to a view (no glide), e.g. the one saved last visit. */
+  public setView(view: View) {
+    const { centerX, centerY, zoom } = usable(view);
+    this.currentZoom = this.targetZoom = zoom;
+    this.centerX = [...centerX];
+    this.centerY = [...centerY];
+    this.targetCenterX = [...centerX];
+    this.targetCenterY = [...centerY];
+    this.updateUniforms();
+    this.onZoomChange?.(this.currentZoom);
+  }
+
+  /** Where the view is heading: the view itself once any glide has finished. */
+  public getView(): View {
+    return { centerX: [...this.targetCenterX], centerY: [...this.targetCenterY], zoom: this.targetZoom };
   }
 
   private handleWheel(event: WheelEvent) {
     event.preventDefault();
+    if (event.deltaY === 0) return;
 
-    const rect = this.container.getBoundingClientRect();
+    const rect = this.canvas.getBoundingClientRect();
     const x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
     const y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
 
@@ -207,7 +277,7 @@ export class MandelbrotControls {
     const zoomFactor = event.deltaY > 0 ? 1.0 / 1.15 : 1.15;
     const newZoom = baseZoom * zoomFactor;
 
-    if (newZoom >= Number.EPSILON && newZoom <= 1e28) {
+    if (newZoom >= MIN_ZOOM && newZoom <= MAX_ZOOM) {
       this.targetZoom = newZoom;
       this.targetCenterX = ddSub(mandelbrotX, ddFrom((x * 2.0) / newZoom));
       this.targetCenterY = ddSub(mandelbrotY, ddFrom((y * 2.0) / this.aspect / newZoom));
@@ -215,21 +285,25 @@ export class MandelbrotControls {
     }
   }
 
-  private handleMouseDown(event: MouseEvent) {
-    if (event.button !== 0) return;
-    this.isDragging = true;
-    this.lastMousePos = { x: event.clientX, y: event.clientY };
-    this.container.style.cursor = "grabbing";
+  private handlePointerDown(event: PointerEvent) {
+    if (event.button !== 0 || this.dragPointerId !== null) return;
+    this.dragPointerId = event.pointerId;
+    this.dragMoved = false;
+    this.lastPointerPos = { x: event.clientX, y: event.clientY };
+    this.canvas.setPointerCapture(event.pointerId);
+    this.canvas.style.cursor = "grabbing";
   }
 
-  private handleMouseMove(event: MouseEvent) {
-    if (!this.isDragging) return;
+  private handlePointerMove(event: PointerEvent) {
+    if (event.pointerId !== this.dragPointerId) return;
 
-    const dx = event.clientX - this.lastMousePos.x;
-    const dy = event.clientY - this.lastMousePos.y;
-    this.lastMousePos = { x: event.clientX, y: event.clientY };
+    const dx = event.clientX - this.lastPointerPos.x;
+    const dy = event.clientY - this.lastPointerPos.y;
+    if (dx === 0 && dy === 0) return;
+    this.lastPointerPos = { x: event.clientX, y: event.clientY };
+    this.dragMoved = true;
 
-    const scale = 4.0 / (this.currentZoom * this.container.clientWidth);
+    const scale = 4.0 / (this.currentZoom * this.canvas.clientWidth);
     this.centerX = ddSub(this.centerX, ddFrom(dx * scale));
     this.centerY = ddAdd(this.centerY, ddFrom(dy * scale));
     this.targetCenterX = [...this.centerX];
@@ -237,62 +311,27 @@ export class MandelbrotControls {
     this.updateUniforms();
   }
 
-  private handleMouseUp() {
-    if (!this.isDragging) return;
-    this.isDragging = false;
-    this.container.style.cursor = "crosshair";
+  /** Release, cancel, or capture lost: whichever comes first ends the drag. */
+  private handlePointerEnd(event: PointerEvent) {
+    if (event.pointerId !== this.dragPointerId) return;
+    this.dragPointerId = null;
+    this.canvas.style.cursor = "crosshair";
+    if (this.dragMoved) this.settleNow();
     if (this.isOrbitStale()) {
       this.triggerOrbitUpdate();
     }
   }
 
-  private handleKeyDown(event: KeyboardEvent) {
-    if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
-    switch (event.key) {
-      case "=":
-      case "+":
-        this.zoomIn();
-        break;
-      case "-":
-        this.zoomOut();
-        break;
-      case "ArrowUp":
-        event.preventDefault();
-        this.move("up");
-        break;
-      case "ArrowDown":
-        event.preventDefault();
-        this.move("down");
-        break;
-      case "ArrowLeft":
-        event.preventDefault();
-        this.move("left");
-        break;
-      case "ArrowRight":
-        event.preventDefault();
-        this.move("right");
-        break;
-      case "r":
-      case "R":
-        this.reset();
-        break;
-      case "d":
-      case "D":
-        this.onDebugToggle?.();
-        break;
-    }
-  }
-
   public zoomIn() {
-    this.targetZoom = Math.min(this.targetZoom * 1.2, 1e28);
+    this.targetZoom = Math.min(this.targetZoom * 1.2, MAX_ZOOM);
     this.startAnimation();
   }
   public zoomOut() {
-    this.targetZoom = Math.max(this.targetZoom / 1.2, Number.EPSILON);
+    this.targetZoom = Math.max(this.targetZoom / 1.2, MIN_ZOOM);
     this.startAnimation();
   }
 
-  public move(direction: "up" | "down" | "left" | "right") {
+  public move(direction: Direction) {
     const amt = 0.5 / this.currentZoom;
     switch (direction) {
       case "up":
@@ -311,17 +350,32 @@ export class MandelbrotControls {
     this.startAnimation();
   }
 
+  /** Glides back to the whole set. */
   public reset() {
-    this.targetZoom = 1.0;
-    this.targetCenterX = ddFrom(0);
-    this.targetCenterY = ddFrom(0);
+    this.targetZoom = HOME.zoom;
+    this.targetCenterX = [...HOME.centerX];
+    this.targetCenterY = [...HOME.centerY];
     this.startAnimation();
   }
 
+  /** Every glide starts from the visitor's input, so each one also (re)starts the settle wait. */
   private startAnimation() {
+    if (this.disposed) return;
+    this.scheduleSettle();
     if (!this.isAnimating) {
       this.isAnimating = true;
       this.animationFrameId = requestAnimationFrame(this.animate);
     }
+  }
+
+  private scheduleSettle() {
+    if (this.settleTimer !== null) clearTimeout(this.settleTimer);
+    this.settleTimer = setTimeout(() => this.settleNow(), SETTLE_MS);
+  }
+
+  private settleNow() {
+    if (this.settleTimer !== null) clearTimeout(this.settleTimer);
+    this.settleTimer = null;
+    this.onSettle?.(this.getView());
   }
 }

@@ -41,9 +41,9 @@ export function RailTabs() {
       onKeyDown={onKeyDown}
       className="relative flex gap-x-[2ch] overflow-x-auto border-b border-ink px-3 py-2 whitespace-nowrap wide:col-start-1 wide:row-start-1 wide:block wide:overflow-visible wide:border-r wide:border-b-0 wide:px-4 wide:pt-4 wide:pb-3">
       <Tab href={`/${ABOUT_TAB}`} label="kjartan einarsson" open={pathname === `/${ABOUT_TAB}`} />
-      <ul className="contents wide:mt-3 wide:block">
+      <ul className="flex gap-x-[2ch] wide:mt-3 wide:block">
         {SKETCHES.map((sketch) => (
-          <li key={sketch.slug} className="contents wide:block">
+          <li key={sketch.slug}>
             <Tab href={`/${sketch.slug}`} label={sketch.slug} open={pathname === `/${sketch.slug}`} />
           </li>
         ))}

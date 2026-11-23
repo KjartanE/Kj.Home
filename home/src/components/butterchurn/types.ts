@@ -8,11 +8,16 @@ export interface Visualizer {
   disconnectAudio: (audioNode: AudioNode) => void;
   launchSongTitleAnim: (text: string) => void;
   loadExtraImages: (imageData: Record<string, string>) => void;
-  loadPreset: (presetMap: PresetObject, time?: number) => void;
+  /** `time` is the blend from the current Preset, in seconds. */
+  loadPreset: (presetMap: Record<string, unknown>, time?: number) => void;
   render: () => void;
   setInternalMeshSize: (width: number, height: number) => void;
   setOutputAA: (useAA: boolean) => void;
-  setRendererSize: (width: number, height: number) => void;
+  setRendererSize: (
+    width: number,
+    height: number,
+    opts?: { meshWidth?: number; meshHeight?: number; pixelRatio?: number; textureRatio?: number }
+  ) => void;
   toDataURL: () => string;
   warpBufferToDataURL: () => string;
 }

@@ -22,7 +22,7 @@ export const kaleidoscopeFragmentShader = /* glsl */ `
   uniform float distanceScale;
   uniform float layerAlpha;
   uniform float time;
-  uniform vec3 pulse;   // (x, y, startTime); unused if startTime < 0
+  uniform vec3 pulse;   // (x, y, startTime) of the latest ripple
   uniform float pulseSpeed;
   uniform float pulseLifetime;
 
@@ -32,18 +32,16 @@ export const kaleidoscopeFragmentShader = /* glsl */ `
     float fade = clamp(vWidth * d * scale * 20.0, 0.0, 1.0);
 
     float boost = 0.0;
-    if (pulse.z >= 0.0) {
-      float age = time - pulse.z;
-      if (age > 0.0 && age < pulseLifetime) {
-        float ringR = age * pulseSpeed;
-        float dC = length(vWorldXY - pulse.xy);
-        float ringD = dC - ringR;
-        // tight ring in front (young) broadens as it ages
-        float width = 20.0 + age * 80.0;
-        float gauss = exp(-ringD * ringD / (width * width));
-        float decay = 1.0 - age / pulseLifetime;
-        boost = gauss * decay;
-      }
+    float age = time - pulse.z;
+    if (age > 0.0 && age < pulseLifetime) {
+      float ringR = age * pulseSpeed;
+      float dC = length(vWorldXY - pulse.xy);
+      float ringD = dC - ringR;
+      // tight ring in front (young) broadens as it ages
+      float width = 20.0 + age * 80.0;
+      float gauss = exp(-ringD * ringD / (width * width));
+      float decay = 1.0 - age / pulseLifetime;
+      boost = gauss * decay;
     }
 
     vec3 col = layerColor * (fade + boost * 1.5);
@@ -68,7 +66,8 @@ export function createKaleidoscopeMaterial(color: THREE.Color, distanceScale: nu
     distanceScale: { value: distanceScale },
     layerAlpha: { value: layerAlpha },
     time: { value: 0 },
-    pulse: { value: new THREE.Vector3(0, 0, -1) },
+    // Started long before the clock's zero, so nothing ripples until the first click.
+    pulse: { value: new THREE.Vector3(0, 0, -1e4) },
     pulseSpeed: { value: 180 },
     pulseLifetime: { value: 2.4 }
   };

@@ -1,225 +1,201 @@
-import * as THREE from "three";
+/**
+ * Sound for the audio Sketches (Waveform, Butterchurn): the visitor's mic or a shared browser tab,
+ * one at a time, as a stereo node to hang analysers on. Nothing here plays sound or asks for the camera.
+ */
 
-export class AudioAnalyzer {
-  public audioContext: AudioContext | null = null;
-  public audioNode: AudioNode | null = null;
-  public stream: MediaStream | null = null;
-  private leftAnalyser: AnalyserNode | null = null;
-  private rightAnalyser: AnalyserNode | null = null;
-  private splitter: ChannelSplitterNode | null = null;
-  private source: MediaElementAudioSourceNode | MediaStreamAudioSourceNode | null = null;
-  private fftSize: number;
-  private previousLeftData: Float32Array | null = null;
-  private previousRightData: Float32Array | null = null;
-  private interpolationFactor = 0.3; // Adjust this value between 0 and 1 for different smoothing levels
-  private frequencyDataLeft: Float32Array | null = null;
-  private frequencyDataRight: Float32Array | null = null;
+export type AudioSource = "mic" | "tab";
 
-  constructor(fftSize: number = 2048) {
-    this.fftSize = fftSize;
+/** Every source, in the order the Chrome offers them. */
+export const AUDIO_SOURCES: readonly AudioSource[] = ["mic", "tab"];
+
+/** How each source is written in the Chrome: `listen to: mic · tab audio`. */
+export const SOURCE_LABELS: Record<AudioSource, string> = { mic: "mic", tab: "tab audio" };
+
+/** The one line of help under `listen to: mic · tab audio`. */
+export const TAB_AUDIO_HINT = "tab audio: share a browser tab and tick 'share audio'";
+
+/** Captured sound, live until the next start or stop. */
+export interface Capture {
+  readonly source: AudioSource;
+  readonly context: AudioContext;
+  /** The sound as two channels (a mono mic feeds both). Connect analysers here, never the speakers. */
+  readonly output: AudioNode;
+}
+
+/** What an AudioInput is doing, with the status line (if any) the Rail should show for it. */
+export type AudioInputState =
+  | { readonly phase: "idle"; readonly status: string | null }
+  | { readonly phase: "starting"; readonly source: AudioSource; readonly status: string }
+  | { readonly phase: "live"; readonly source: AudioSource; readonly capture: Capture; readonly status: null };
+
+/** Music, not a call: no echo cancelling (it removes sound this computer is playing), noise suppression or gain riding. */
+const RAW_AUDIO: MediaTrackConstraints = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+
+const NO_TAB_AUDIO = "that share had no audio: pick a tab and tick 'share audio'";
+
+/** A failure that already reads as a status line. */
+class CaptureError extends Error {}
+
+function requestStream(source: AudioSource): Promise<MediaStream> {
+  const devices = typeof navigator === "undefined" ? undefined : navigator.mediaDevices;
+  if (source === "mic") {
+    if (!devices?.getUserMedia) return Promise.reject(new CaptureError("this browser can't use the mic here"));
+    return devices.getUserMedia({ audio: RAW_AUDIO });
   }
+  if (!devices?.getDisplayMedia) return Promise.reject(new CaptureError("this browser can't share tab audio"));
+  // Chrome only shares a tab's sound together with its picture; the picture is stopped as soon as it arrives.
+  return devices.getDisplayMedia({ audio: { ...RAW_AUDIO, channelCount: 2 }, video: true });
+}
 
-  private initialize() {
-    if (!this.audioContext) {
-      this.audioContext = new AudioContext();
-
-      // Create stereo channel splitter
-      this.splitter = this.audioContext.createChannelSplitter(2);
-
-      // Create analyzers for both channels
-      this.leftAnalyser = this.audioContext.createAnalyser();
-      this.rightAnalyser = this.audioContext.createAnalyser();
-
-      // Configure both analyzers
-      [this.leftAnalyser, this.rightAnalyser].forEach((analyser) => {
-        if (analyser) {
-          analyser.fftSize = this.fftSize;
-          analyser.smoothingTimeConstant = 0.4; // Reduced from 0.65 for faster response
-          analyser.minDecibels = -70; // Increased from -90 for better sensitivity
-          analyser.maxDecibels = -30; // Adjusted from -10 for better dynamic range
-        }
-      });
-
-      // Connect splitter to analyzers
-      this.splitter.connect(this.leftAnalyser, 0); // Left channel
-      this.splitter.connect(this.rightAnalyser, 1); // Right channel
-    }
+function describeFailure(source: AudioSource, error: unknown): string {
+  if (error instanceof CaptureError) return error.message;
+  // Media errors are DOMExceptions, which are Errors in every browser that has these APIs.
+  const name = error instanceof Error ? error.name : "";
+  if (source === "mic") {
+    if (name === "NotAllowedError" || name === "SecurityError") return "mic access wasn't allowed";
+    if (name === "NotFoundError" || name === "OverconstrainedError") return "no microphone found";
+    if (name === "NotReadableError" || name === "AbortError") return "the mic is busy or unavailable";
+    return "couldn't start the mic";
   }
+  if (name === "NotAllowedError") return "tab sharing was cancelled";
+  if (name === "NotSupportedError" || name === "TypeError") return "this browser can't share tab audio";
+  if (name === "NotReadableError" || name === "AbortError") return "couldn't capture that tab";
+  return "couldn't start tab audio";
+}
 
-  public async initializeSystemAudio(): Promise<void> {
-    try {
-      this.initialize();
-      if (!this.audioContext || !this.splitter) throw new Error("Audio context not initialized");
+function closeContext(context: AudioContext): void {
+  if (context.state !== "closed") context.close().catch(() => {});
+}
 
-      try {
-        // Method 1: Try getDisplayMedia with explicit stereo
-        this.stream = await navigator.mediaDevices.getDisplayMedia({
-          audio: {
-            channelCount: 2,
-            echoCancellation: false,
-            noiseSuppression: false,
-            autoGainControl: false
-          },
-          video: true
-        });
-      } catch (displayError) {
-        console.error("Error getting display media:", displayError);
-        try {
-          // Method 2: Fallback to getUserMedia with stereo settings
-          this.stream = await navigator.mediaDevices.getUserMedia({
-            audio: {
-              channelCount: 2,
-              echoCancellation: false,
-              noiseSuppression: false,
-              autoGainControl: false
-            },
-            video: true
-          });
-        } catch (userMediaError) {
-          console.error("Error getting user media:", userMediaError);
-        }
-      }
+/** One start: its AudioContext from the click on, then its stream and nodes once the browser hands them over. */
+interface Session {
+  readonly context: AudioContext;
+  stream: MediaStream | null;
+  readonly nodes: AudioNode[];
+  onEnded: (() => void) | null;
+}
 
-      // Stop any video tracks if they exist
-      this.stream?.getVideoTracks().forEach((track) => track.stop());
+const IDLE: AudioInputState = { phase: "idle", status: null };
 
-      if (!this.stream?.getAudioTracks().length) {
-        throw new Error("No audio track available. Please make sure audio is enabled.");
-      }
+/**
+ * A Sketch's sound input: idle, waiting for the browser, or live on one source. Every start ends the
+ * previous capture first, and a stream that arrives after it was overtaken (another start, a stop,
+ * the Sketch closing) is stopped on arrival. Exposes `subscribe`/`getState` for `useSyncExternalStore`.
+ *
+ * Create one per Sketch instance and `dispose()` it on unmount. It stays usable after that, so a
+ * StrictMode remount can reuse it.
+ */
+export class AudioInput {
+  private state: AudioInputState = IDLE;
+  private session: Session | null = null;
+  private readonly listeners = new Set<() => void>();
 
-      this.source = this.audioContext.createMediaStreamSource(this.stream);
-      this.source.connect(this.splitter);
-    } catch (error) {
-      console.error("Error accessing system audio:", error);
-      throw error;
-    }
-  }
-
-  public getWaveformData(): { left: Float32Array; right: Float32Array } {
-    if (!this.leftAnalyser || !this.rightAnalyser) throw new Error("Analyzers not initialized");
-
-    const leftData = new Float32Array(this.leftAnalyser.frequencyBinCount);
-    const rightData = new Float32Array(this.rightAnalyser.frequencyBinCount);
-
-    this.leftAnalyser.getFloatTimeDomainData(leftData);
-    this.rightAnalyser.getFloatTimeDomainData(rightData);
-
-    return { left: leftData, right: rightData };
-  }
-
-  public createWaveformGeometry(): THREE.BufferGeometry {
-    if (!this.leftAnalyser || !this.rightAnalyser) throw new Error("Analyzers not initialized");
-    const geometry = new THREE.BufferGeometry();
-    const positions = new Float32Array(this.leftAnalyser.frequencyBinCount * 3);
-    geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-    return geometry;
-  }
-
-  public updateWaveformGeometry(leftGeometry: THREE.BufferGeometry, rightGeometry: THREE.BufferGeometry): void {
-    if (!this.leftAnalyser || !this.rightAnalyser) return;
-
-    const leftPositions = leftGeometry.attributes.position.array as Float32Array;
-    const rightPositions = rightGeometry.attributes.position.array as Float32Array;
-    const { left: leftData, right: rightData } = this.getWaveformData();
-
-    // Initialize previous data if needed
-    if (!this.previousLeftData) {
-      this.previousLeftData = new Float32Array(leftData);
-      this.previousRightData = new Float32Array(rightData);
-    }
-
-    // Update both channels
-    [
-      { data: leftData, prev: this.previousLeftData!, positions: leftPositions, xOffset: -0.02, yOffset: 0 },
-      { data: rightData, prev: this.previousRightData!, positions: rightPositions, xOffset: 0.02, yOffset: 0.1 } // More noticeable offset
-    ].forEach(({ data, prev, positions, xOffset, yOffset }) => {
-      for (let i = 0; i < data.length; i++) {
-        const currentValue = data[i];
-        const previousValue = prev[i] || 0;
-        const interpolatedValue = previousValue + (currentValue - previousValue) * this.interpolationFactor;
-        const smoothedValue = interpolatedValue * 0.8;
-
-        const x = (i / data.length) * 2 - 1;
-        positions[i * 3] = x + xOffset; // Add X offset
-        positions[i * 3 + 1] = smoothedValue + yOffset; // Add Y offset
-        positions[i * 3 + 2] = 0;
-
-        prev[i] = interpolatedValue;
-      }
-    });
-
-    leftGeometry.attributes.position.needsUpdate = true;
-    rightGeometry.attributes.position.needsUpdate = true;
-  }
-
-  public getFrequencyData(): { left: Float32Array; right: Float32Array } {
-    if (!this.leftAnalyser || !this.rightAnalyser) throw new Error("Analyzers not initialized");
-
-    if (!this.frequencyDataLeft || !this.frequencyDataRight) {
-      this.frequencyDataLeft = new Float32Array(this.leftAnalyser.frequencyBinCount);
-      this.frequencyDataRight = new Float32Array(this.rightAnalyser.frequencyBinCount);
-    }
-
-    this.leftAnalyser.getFloatFrequencyData(this.frequencyDataLeft);
-    this.rightAnalyser.getFloatFrequencyData(this.frequencyDataRight);
-
-    return {
-      left: this.frequencyDataLeft,
-      right: this.frequencyDataRight
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
     };
-  }
+  };
 
-  public createFrequencyGeometry(): THREE.BufferGeometry {
-    if (!this.leftAnalyser || !this.rightAnalyser) throw new Error("Analyzers not initialized");
-    const geometry = new THREE.BufferGeometry();
-    const positions = new Float32Array(this.leftAnalyser.frequencyBinCount * 3);
-    geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-    return geometry;
-  }
+  readonly getState = (): AudioInputState => this.state;
 
-  public updateFrequencyGeometry(
-    leftGeometry: THREE.BufferGeometry,
-    rightGeometry: THREE.BufferGeometry,
-    colorCallback?: (normalizedValue: number, index: number) => void
-  ): void {
-    if (!this.leftAnalyser || !this.rightAnalyser) return;
+  /** Ends whatever is running and listens to `source`. Call it from a click: browsers insist. */
+  async start(source: AudioSource): Promise<void> {
+    this.end();
 
-    const leftPositions = leftGeometry.attributes.position.array as Float32Array;
-    const rightPositions = rightGeometry.attributes.position.array as Float32Array;
-    const { left: leftData, right: rightData } = this.getFrequencyData();
-
-    // Update both channels
-    [
-      { data: leftData, positions: leftPositions, xOffset: -0.02, yOffset: -0.5 },
-      { data: rightData, positions: rightPositions, xOffset: 0.02, yOffset: -0.5 }
-    ].forEach(({ data, positions, xOffset, yOffset }) => {
-      for (let i = 0; i < data.length; i++) {
-        // Convert dB to normalized value (typically -100 to 0 range to 0 to 1)
-        const normalizedValue = (data[i] + 100) / 100;
-        const value = Math.max(0, Math.min(1, normalizedValue)) * 0.5; // Scale to reasonable height
-
-        const x = (i / data.length) * 2 - 1;
-        positions[i * 3] = x + xOffset;
-        positions[i * 3 + 1] = value + yOffset;
-        positions[i * 3 + 2] = 0;
-
-        // Update colors if callback is provided
-        if (colorCallback) {
-          colorCallback(normalizedValue, i);
-        }
-      }
+    let context: AudioContext;
+    try {
+      // Made before anything is awaited, while the click still counts, so autoplay rules let it run.
+      context = new AudioContext();
+    } catch {
+      this.set({ phase: "idle", status: "this browser can't analyse audio" });
+      return;
+    }
+    if (context.state === "suspended") context.resume().catch(() => {});
+    const session: Session = { context, stream: null, nodes: [], onEnded: null };
+    this.session = session;
+    this.set({
+      phase: "starting",
+      source,
+      status: source === "mic" ? "waiting for the mic…" : "waiting for a tab to share…"
     });
 
-    leftGeometry.attributes.position.needsUpdate = true;
-    rightGeometry.attributes.position.needsUpdate = true;
+    let stream: MediaStream;
+    try {
+      stream = await requestStream(source);
+    } catch (error) {
+      if (this.session === session) this.stop(describeFailure(source, error));
+      return;
+    }
+    if (this.session !== session) {
+      // Overtaken while the browser was asking: nobody wants this stream any more.
+      stream.getTracks().forEach((track) => track.stop());
+      return;
+    }
+    session.stream = stream;
+
+    for (const track of stream.getVideoTracks()) {
+      track.stop();
+      stream.removeTrack(track);
+    }
+    const tracks = stream.getAudioTracks();
+    if (tracks.length === 0) {
+      this.stop(source === "tab" ? NO_TAB_AUDIO : "the mic sent no audio");
+      return;
+    }
+
+    let output: GainNode;
+    try {
+      const input = context.createMediaStreamSource(stream);
+      // Two channels whatever comes in: a mono mic is copied to both instead of leaving the right one silent.
+      output = context.createGain();
+      output.channelCount = 2;
+      output.channelCountMode = "explicit";
+      output.channelInterpretation = "speakers";
+      input.connect(output);
+      session.nodes.push(input, output);
+    } catch {
+      this.stop(`couldn't read the ${SOURCE_LABELS[source]}`);
+      return;
+    }
+
+    // The visitor can end it from outside: Chrome's "stop sharing" bar, an unplugged mic.
+    const onEnded = () => {
+      if (this.session === session) this.stop(`${SOURCE_LABELS[source]} stopped`);
+    };
+    tracks.forEach((track) => track.addEventListener("ended", onEnded));
+    session.onEnded = onEnded;
+    if (context.state === "suspended") context.resume().catch(() => {});
+
+    this.set({ phase: "live", source, capture: { source, context, output }, status: null });
   }
 
-  public dispose(): void {
-    this.stream?.getTracks().forEach((track) => track.stop());
-    this.source?.disconnect();
-    this.leftAnalyser?.disconnect();
-    this.rightAnalyser?.disconnect();
-    this.splitter?.disconnect();
-    this.audioContext?.close();
+  /** Stops all tracks and closes the AudioContext. `status`, if given, becomes the Rail's status line. */
+  stop(status: string | null = null): void {
+    this.end();
+    this.set(status === null ? IDLE : { phase: "idle", status });
+  }
+
+  /** Teardown on unmount: the same as `stop()`, including for a start still waiting on the browser. */
+  dispose(): void {
+    this.stop();
+  }
+
+  private end(): void {
+    const session = this.session;
+    if (!session) return;
+    this.session = null;
+    for (const track of session.stream?.getTracks() ?? []) {
+      if (session.onEnded) track.removeEventListener("ended", session.onEnded);
+      track.stop();
+    }
+    session.nodes.forEach((node) => node.disconnect());
+    closeContext(session.context);
+  }
+
+  private set(state: AudioInputState): void {
+    if (state === this.state) return;
+    this.state = state;
+    this.listeners.forEach((listener) => listener());
   }
 }

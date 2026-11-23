@@ -1,4 +1,4 @@
-import type { PlanetDef } from "./types";
+import type { MoonDef, PlanetDef } from "./types";
 
 // Keplerian elements at J2000.0 + linear rates per Julian century.
 // Source: E.M. Standish, "Keplerian Elements for Approximate Positions of the
@@ -274,7 +274,7 @@ export const PLANETS: PlanetDef[] = [
       orbitalDays: 10759.22,
       tiltDeg: 26.73,
       description:
-        "Famous for its ring-3 system of water ice and rock. Less dense than water — it would float. 146 known moons."
+        "Famous for its ring system of water ice and rock. Less dense than water — it would float. 146 known moons."
     },
     moons: [
       {
@@ -301,7 +301,7 @@ export const PLANETS: PlanetDef[] = [
           radiusKm: 763.8,
           distanceKm: 527108,
           periodDays: 4.518,
-          description: "Saturn's second-largest moon. An icy body that may have a tenuous ring-3 system of its own."
+          description: "Saturn's second-largest moon. An icy body that may have a tenuous ring system of its own."
         }
       }
     ]
@@ -414,3 +414,19 @@ export const SUN_FACTS = {
   description:
     "A G-type main-sequence star. Contains 99.86% of the mass in the solar system. Fuses ~600 million tonnes of hydrogen to helium every second."
 };
+
+export type Body =
+  | { kind: "sun"; name: string }
+  | { kind: "planet"; name: string; def: PlanetDef }
+  | { kind: "moon"; name: string; def: MoonDef; parent: PlanetDef };
+
+/** The Sun, a planet or a moon, by its name ("Sun", "Earth", "Moon"), or null for any other name. */
+export function findBody(name: string): Body | null {
+  if (name === "Sun") return { kind: "sun", name };
+  for (const planet of PLANETS) {
+    if (planet.name === name) return { kind: "planet", name, def: planet };
+    const moon = planet.moons.find((candidate) => candidate.name === name);
+    if (moon) return { kind: "moon", name, def: moon, parent: planet };
+  }
+  return null;
+}

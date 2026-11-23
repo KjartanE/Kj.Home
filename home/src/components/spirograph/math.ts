@@ -49,7 +49,7 @@ export function calculatePoints(
 ): Point[] {
   const totalRotations = p.rotations;
   const pointsPerRotation = 1000;
-  const totalPoints = totalRotations * pointsPerRotation;
+  const totalPoints = Math.max(1, Math.round(totalRotations * pointsPerRotation));
 
   const usePhaseOffset = p.phaseOffset + animatedPhase;
   const useRadialOffset = p.radialOffset + animatedOffset;
@@ -107,16 +107,4 @@ export function computeBBox(pts: Point[]): BBox {
   }
   if (!isFinite(minX)) return { minX: -1, maxX: 1, minY: -1, maxY: 1 };
   return { minX, maxX, minY, maxY };
-}
-
-// Euclid GCD on non-negative integers. Used to reduce arm-speed ratios.
-export function gcd(a: number, b: number): number {
-  a = Math.abs(Math.round(a));
-  b = Math.abs(Math.round(b));
-  while (b) {
-    const t = b;
-    b = a % b;
-    a = t;
-  }
-  return a || 1;
 }

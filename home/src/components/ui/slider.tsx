@@ -65,7 +65,7 @@ function SliderField({ label, value, onChange, min, max, step = 1, format, disab
         step={step}
         disabled={disabled}
       />
-      <span className="text-right tabular-nums">{format ? format(value) : value}</span>
+      <span className="truncate text-right tabular-nums">{format ? format(value) : value}</span>
     </div>
   );
 }

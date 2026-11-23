@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { usePausedRef, useSketchPaused } from "@/components/shell/session";
+import { observeSize } from "@/lib/observe-size";
 import { calculatePoints, computeBBox, getActiveArms, lerp, slowInOut, lerpColor, TAU } from "./math";
 import type { BBox, Point } from "./math";
 import type { SpirographParams } from "./types";
@@ -34,52 +36,64 @@ const STATIC_RECALC_KEYS: (keyof SpirographParams)[] = [
   "animationMode"
 ];
 
+/** The most the clock moves between two frames, so a backgrounded browser tab resumes where it left off. */
+const MAX_STEP_MS = 250;
+
 function recalcSig(p: SpirographParams): string {
   return STATIC_RECALC_KEYS.map((k) => String(p[k])).join("|");
 }
 
-export default function SpirographScene({ params }: SpirographSceneProps) {
-  const containerRef = useRef<HTMLDivElement>(null);
+/**
+ * The Spirograph's canvas, filling its parent. It animates only while something moves on its own:
+ * when paused, or in "Complete" mode, it draws once per change of settings or size.
+ */
+export function SpirographScene({ params }: SpirographSceneProps) {
+  const rootRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const paused = useSketchPaused();
+  const pausedRef = usePausedRef();
 
-  // Live params — mutable ref so the RAF loop sees the latest without an
-  // effect teardown. The effect intentionally has [] deps.
+  // The render loop outlives renders: it reads the latest params from here,
+  // and is woken through wakeRef when they (or pause) change.
   const paramsRef = useRef(params);
-  paramsRef.current = params;
+  const wakeRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
-    const container = containerRef.current;
+    paramsRef.current = params;
+    wakeRef.current?.();
+  }, [params]);
+
+  useEffect(() => {
+    wakeRef.current?.();
+  }, [paused]);
+
+  useEffect(() => {
+    const root = rootRef.current;
     const canvas = canvasRef.current;
-    if (!container || !canvas) return;
+    if (!root || !canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
+    let disposed = false;
+    let rafId = 0;
     let width = 0;
     let height = 0;
     let dpr = 1;
-    let rafId = 0;
 
     let points: Point[] = [];
     let bbox: BBox = { minX: -1, maxX: 1, minY: -1, maxY: 1 };
     let lastStaticSig = "";
 
-    // Animation clock. startTime is the "virtual start" adjusted for pause spans.
-    let startTime = performance.now();
-    let pauseBeganAt: number | null = null;
-    let wasPaused = false;
+    // Animation clock: milliseconds of unpaused play. It stands still while paused.
+    let elapsed = 0;
+    let lastNow: number | null = null;
 
-    const resize = () => {
-      const nextDpr = window.devicePixelRatio || 1;
-      const w = container.clientWidth;
-      const h = container.clientHeight;
-      if (w === width && h === height && nextDpr === dpr) return;
-      dpr = nextDpr;
-      width = w;
-      height = h;
-      canvas.width = Math.max(1, Math.floor(w * dpr));
-      canvas.height = Math.max(1, Math.floor(h * dpr));
-      canvas.style.width = `${w}px`;
-      canvas.style.height = `${h}px`;
+    const fitCanvas = () => {
+      dpr = window.devicePixelRatio || 1;
+      canvas.width = Math.max(1, Math.round(width * dpr));
+      canvas.height = Math.max(1, Math.round(height * dpr));
+      canvas.style.width = `${width}px`;
+      canvas.style.height = `${height}px`;
     };
 
     const getAnimProgress = (p: SpirographParams, playhead: number): number => {
@@ -201,24 +215,14 @@ export default function SpirographScene({ params }: SpirographSceneProps) {
       ctx.fillRect(barX, barY, barWidth * progress, barHeight);
     };
 
-    const frame = (now: number) => {
-      resize();
+    /** Draws the picture at the clock's current time. */
+    const draw = () => {
+      if (width === 0 || height === 0) return;
+      if ((window.devicePixelRatio || 1) !== dpr) fitCanvas();
       const p = paramsRef.current;
 
-      // Pause handling: when pause starts, remember the moment; on resume,
-      // shift startTime forward by how long we were paused so the playhead
-      // picks up exactly where it left off.
-      if (p.paused && !wasPaused) {
-        pauseBeganAt = now;
-      } else if (!p.paused && wasPaused && pauseBeganAt !== null) {
-        startTime += now - pauseBeganAt;
-        pauseBeganAt = null;
-      }
-      wasPaused = p.paused;
-
-      const effectiveNow = p.paused && pauseBeganAt !== null ? pauseBeganAt : now;
       const duration = Math.max(0.1, p.duration) * 1000;
-      const playhead = ((effectiveNow - startTime) % duration) / duration;
+      const playhead = (elapsed % duration) / duration;
       const animProgress = getAnimProgress(p, playhead);
       const easedProgress = slowInOut(animProgress, 1.5);
 
@@ -271,24 +275,43 @@ export default function SpirographScene({ params }: SpirographSceneProps) {
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       if (mode !== "Complete") drawProgressBar(animProgress);
-
-      rafId = requestAnimationFrame(frame);
     };
 
-    resize();
-    const ro = new ResizeObserver(() => resize());
-    ro.observe(container);
-    rafId = requestAnimationFrame(frame);
+    const frame = (now: number) => {
+      rafId = 0;
+      if (disposed) return;
+      // Nothing moves on its own while paused, or once the whole curve is shown.
+      const moving = !pausedRef.current && paramsRef.current.animationMode !== "Complete";
+      if (moving && lastNow !== null) elapsed += Math.min(now - lastNow, MAX_STEP_MS);
+      lastNow = moving ? now : null;
+      draw();
+      if (moving) wake();
+    };
+
+    const wake = () => {
+      if (!disposed && rafId === 0) rafId = requestAnimationFrame(frame);
+    };
+
+    const unobserve = observeSize(root, (w, h) => {
+      width = w;
+      height = h;
+      fitCanvas();
+      draw(); // resizing cleared the canvas: repaint before the browser shows it
+    });
+    wakeRef.current = wake;
+    wake();
 
     return () => {
-      ro.disconnect();
+      disposed = true;
+      wakeRef.current = null;
       cancelAnimationFrame(rafId);
+      unobserve();
     };
-  }, []);
+  }, [pausedRef]);
 
   return (
-    <div ref={containerRef} className="fixed inset-0">
-      <canvas ref={canvasRef} className="absolute inset-0" />
+    <div ref={rootRef} className="relative h-full w-full">
+      <canvas ref={canvasRef} className="absolute inset-0 block" />
     </div>
   );
 }

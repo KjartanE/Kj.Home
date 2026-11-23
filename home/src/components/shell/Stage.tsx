@@ -18,7 +18,7 @@ export function Stage({ children }: { children: ReactNode }) {
         role="region"
         aria-label="Stage"
         tabIndex={0}
-        className="relative h-full w-full overflow-hidden border border-ink outline-offset-4">
+        className="relative h-full w-full overflow-hidden border border-ink">
         {children}
       </div>
     </main>

@@ -1,5 +1,3 @@
-import type * as THREE from "three";
-
 // Simplified Keplerian elements at the J2000.0 epoch plus linear rates per
 // Julian century. Values follow Standish (1992); good to arcminutes for the
 // 1800-2050 range — far more than enough for visualization.
@@ -59,12 +57,4 @@ export interface PlanetDef {
   displayRadius: number;
   hasRings?: boolean;
   moons: MoonDef[];
-}
-
-// Runtime scene objects, not data.
-export interface BodyHandle {
-  name: string;
-  kind: "planet" | "moon" | "sun";
-  mesh: THREE.Object3D;
-  parent?: string;
 }

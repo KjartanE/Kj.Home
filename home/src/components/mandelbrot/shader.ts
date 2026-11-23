@@ -1,25 +1,7 @@
-"use client";
+import { BLA_TEX_H, BLA_TEX_W, MAX_ITER, ORBIT_TEX_H, ORBIT_TEX_W } from "./computeOrbit";
 
-import { useEffect, useRef, useState } from "react";
-import * as THREE from "three";
-import { useTheme } from "next-themes";
-import { MandelbrotControls, MAX_ITER, ITER_SCALE, ITER_FLOOR } from "./MandelbrotControls";
-import { ZoomIndicator } from "./ZoomIndicator";
-import { NavigationControls } from "./NavigationControls";
-import {
-  type DD,
-  ddToQS,
-  computeReferenceOrbitQS,
-  buildBLA,
-  BLA_TEX_W,
-  BLA_TEX_H,
-  BLA_MAX_LEVELS,
-  BLA_ROW_OFFSETS,
-  ORBIT_TEX_W,
-  ORBIT_TEX_H
-} from "./computeOrbit";
-
-const mandelbrotVertexShader = `
+/** A full-view quad: vUv runs 0..1 across the canvas, whatever its shape (the `aspect` uniform handles that). */
+export const vertexShader = `
   varying vec2 vUv;
   void main() {
     vUv = uv;
@@ -31,8 +13,8 @@ const mandelbrotVertexShader = `
  * Perturbation Mandelbrot Shader with QS arithmetic.
  *
  * Reference orbit Z_n is precomputed on CPU (DD precision) and uploaded as
- * two 4096×16 RGBA float32 textures (real and imaginary QS components),
- * giving up to 65 536 orbit entries. The GPU computes the perturbation
+ * two ORBIT_TEX_W × ORBIT_TEX_H RGBA float32 textures (real and imaginary QS
+ * components), giving up to MAX_ITER orbit entries. The GPU computes the perturbation
  * ε_{n+1} = (2·Z_n + ε_n)·ε_n + δc, where δc = pixel_c − orbit_center (QS).
  *
  * Glitch handling: Pauldelbrot's criterion (|Z_n+ε_n|² < γ²·|ε_n|²) marks
@@ -41,7 +23,7 @@ const mandelbrotVertexShader = `
  * (Z_i, ε_i) pair — no multi-reference needed at the precisions we can
  * reach with QS alone.
  */
-const mandelbrotFragmentShader = `
+export const fragmentShader = `
   #ifdef GL_FRAGMENT_PRECISION_HIGH
   precision highp float;
   #else
@@ -62,10 +44,8 @@ const mandelbrotFragmentShader = `
   uniform float maxIterations;
   uniform float iterationScale;
   uniform float iterationFloor;
-  uniform float isDarkTheme;
-  uniform vec3  backgroundColor;
   // Debug: when > 0.5, output per-branch diagnostic colours instead of the
-  // normal Mandelbrot palette. Toggle from controls with the D key.
+  // normal Mandelbrot palette. Toggled from the Rail or with the D key.
   uniform float debugMode;
   // BLA validity loosening. Strict BLA checks |ε|² < rSq. Multiplying rSq
   // by this factor lets BLA fire more aggressively; post-skip escape and
@@ -93,6 +73,8 @@ const mandelbrotFragmentShader = `
 
   // Pauldelbrot glitch tolerance, squared. γ² = 1e-6 → γ = 1e-3.
   const float GLITCH_TOL_SQ = 1e-6;
+  // Points inside the set (and the cardioid / bulb early exits) are white.
+  const vec3  BACKGROUND_COLOR = vec3(1.0);
   // Orbit / BLA texture geometry — constants inlined from JS via template
   // literal so they stay in sync with the DataTexture dimensions.
   const float ORBIT_TEX_W = ${ORBIT_TEX_W}.0;
@@ -245,10 +227,10 @@ const mandelbrotFragmentShader = `
     float cy = ci.x + ci.y;
     float q  = (cx - 0.25) * (cx - 0.25) + cy * cy;
     if (q * (q + (cx - 0.25)) < 0.25 * cy * cy) {
-      gl_FragColor = vec4(backgroundColor, 1.0); return;
+      gl_FragColor = vec4(BACKGROUND_COLOR, 1.0); return;
     }
     if ((cx + 1.0) * (cx + 1.0) + cy * cy < 0.0625) {
-      gl_FragColor = vec4(backgroundColor, 1.0); return;
+      gl_FragColor = vec4(BACKGROUND_COLOR, 1.0); return;
     }
 
     // dc = c - orbitCenter (perturbation offset)
@@ -447,357 +429,20 @@ const mandelbrotFragmentShader = `
     }
 
     if (!escaped) {
-      gl_FragColor = vec4(backgroundColor, 1.0);
+      gl_FragColor = vec4(BACKGROUND_COLOR, 1.0);
     } else {
       float r2 = esc_re * esc_re + esc_im * esc_im;
       float smoothed = lastIter + 1.0 - log(log(r2) * 0.5) / log(2.0);
 
-      float baseHue    = isDarkTheme > 0.5 ? 0.68 : 0.38;
-      float saturation = isDarkTheme > 0.5 ? 0.98 : 0.85;
-      float value      = isDarkTheme > 0.5
-        ? (0.3 + sin(smoothed * 0.05) * 0.1)
-        : (0.5 + sin(smoothed * 0.05) * 0.2);
+      // The green palette, banded every 6 smoothed iterations.
+      float baseHue    = 0.38;
+      float saturation = 0.85;
+      float value      = 0.5 + sin(smoothed * 0.05) * 0.2;
       if (mod(smoothed, 12.0) < 6.0) {
-        value *= isDarkTheme > 0.5 ? 0.85 : 0.75; saturation *= 0.99;
+        value *= 0.75; saturation *= 0.99;
       }
       vec3 color = hsv2rgb(vec3(baseHue + smoothed * 0.0005, saturation, value));
       gl_FragColor = vec4(color, 1.0);
     }
   }
 `;
-
-export default function MandelbrotBackground() {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const theme = useTheme();
-  const [currentZoom, setCurrentZoom] = useState(1.0);
-  const [isComputingOrbit, setIsComputingOrbit] = useState(false);
-  const [isDebugMode, setIsDebugMode] = useState(false);
-  const [orbitStats, setOrbitStats] = useState<{ length: number; targetIter: number }>({
-    length: 0,
-    targetIter: 0
-  });
-  const controlsRef = useRef<MandelbrotControls | null>(null);
-
-  useEffect(() => {
-    if (!containerRef.current) return;
-
-    const container = containerRef.current;
-    const scene = new THREE.Scene();
-
-    const aspect = window.innerWidth / window.innerHeight;
-    const camera = new THREE.OrthographicCamera(-1, 1, 1 / aspect, -1 / aspect, 0.1, 10);
-    camera.position.z = 1;
-
-    const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.setSize(window.innerWidth, window.innerHeight);
-    renderer.domElement.style.cursor = "crosshair";
-    container.appendChild(renderer.domElement);
-
-    // Orbit textures: 2D RGBA float32, 4096 × 16 = 65 536 entries. The
-    // layout is chosen so iterationBudget() always fits (zoom ~10^25 needs
-    // ~25 k entries), the texture stays well under typical MAX_TEXTURE_SIZE
-    // limits, and row count is a small power of two for cache friendliness.
-    const orbitReData = new Float32Array(MAX_ITER * 4);
-    const orbitImData = new Float32Array(MAX_ITER * 4);
-
-    const orbitReTex = new THREE.DataTexture(orbitReData, ORBIT_TEX_W, ORBIT_TEX_H, THREE.RGBAFormat, THREE.FloatType);
-    orbitReTex.minFilter = THREE.NearestFilter;
-    orbitReTex.magFilter = THREE.NearestFilter;
-    orbitReTex.needsUpdate = true;
-
-    const orbitImTex = new THREE.DataTexture(orbitImData, ORBIT_TEX_W, ORBIT_TEX_H, THREE.RGBAFormat, THREE.FloatType);
-    orbitImTex.minFilter = THREE.NearestFilter;
-    orbitImTex.magFilter = THREE.NearestFilter;
-    orbitImTex.needsUpdate = true;
-
-    // BLA textures: (A.re, A.im, B.re, B.im) as a DS pair in blaAB (high
-    // limbs) and blaABLo (low limbs) for ~14 digits of coefficient
-    // precision, then rSq in blaR's .r channel. 4096 × 34 × RGBA32F ≈
-    // 2.1 MB each → ~6.3 MB total.
-    const blaAB = new Float32Array(BLA_TEX_W * BLA_TEX_H * 4);
-    const blaABLo = new Float32Array(BLA_TEX_W * BLA_TEX_H * 4);
-    const blaR = new Float32Array(BLA_TEX_W * BLA_TEX_H * 4);
-    const blaNumEntries = new Array<number>(BLA_MAX_LEVELS).fill(0);
-
-    const blaABTex = new THREE.DataTexture(blaAB, BLA_TEX_W, BLA_TEX_H, THREE.RGBAFormat, THREE.FloatType);
-    blaABTex.minFilter = THREE.NearestFilter;
-    blaABTex.magFilter = THREE.NearestFilter;
-    blaABTex.needsUpdate = true;
-
-    const blaABLoTex = new THREE.DataTexture(blaABLo, BLA_TEX_W, BLA_TEX_H, THREE.RGBAFormat, THREE.FloatType);
-    blaABLoTex.minFilter = THREE.NearestFilter;
-    blaABLoTex.magFilter = THREE.NearestFilter;
-    blaABLoTex.needsUpdate = true;
-
-    const blaRTex = new THREE.DataTexture(blaR, BLA_TEX_W, BLA_TEX_H, THREE.RGBAFormat, THREE.FloatType);
-    blaRTex.minFilter = THREE.NearestFilter;
-    blaRTex.magFilter = THREE.NearestFilter;
-    blaRTex.needsUpdate = true;
-
-    const geometry = new THREE.PlaneGeometry(2, 2 / aspect);
-    const material = new THREE.ShaderMaterial({
-      uniforms: {
-        center0: { value: new THREE.Vector2(0, 0) },
-        center1: { value: new THREE.Vector2(0, 0) },
-        center2: { value: new THREE.Vector2(0, 0) },
-        center3: { value: new THREE.Vector2(0, 0) },
-        scaleHi: { value: Math.fround(2.0) },
-        scaleLo: { value: 0.0 },
-        aspect: { value: aspect },
-        zoom: { value: 1.0 },
-        maxIterations: { value: MAX_ITER },
-        iterationScale: { value: ITER_SCALE },
-        iterationFloor: { value: ITER_FLOOR },
-        debugMode: { value: 0.0 },
-        blaRelaxFactor: { value: 100.0 },
-        isDarkTheme: { value: theme.resolvedTheme === "dark" ? 1.0 : 0.0 },
-        backgroundColor: { value: new THREE.Color(theme.resolvedTheme === "dark" ? "#09090b" : "#ffffff") },
-        orbitRe: { value: orbitReTex },
-        orbitIm: { value: orbitImTex },
-        orbitCenter0: { value: new THREE.Vector2(0, 0) },
-        orbitCenter1: { value: new THREE.Vector2(0, 0) },
-        orbitCenter2: { value: new THREE.Vector2(0, 0) },
-        orbitCenter3: { value: new THREE.Vector2(0, 0) },
-        orbitLength: { value: MAX_ITER },
-        blaAB: { value: blaABTex },
-        blaABLo: { value: blaABLoTex },
-        blaR: { value: blaRTex },
-        blaRowOffsets: { value: new Float32Array(BLA_ROW_OFFSETS) },
-        blaNumEntries: { value: new Float32Array(BLA_MAX_LEVELS) }
-      },
-      vertexShader: mandelbrotVertexShader,
-      fragmentShader: mandelbrotFragmentShader
-    });
-
-    const plane = new THREE.Mesh(geometry, material);
-    scene.add(plane);
-
-    const controls = new MandelbrotControls(material, renderer.domElement, aspect);
-    controlsRef.current = controls;
-    controls.onZoomChange = (zoom) => setCurrentZoom(zoom);
-
-    // Orbit update callback — computes the reference orbit, then the BLA
-    // table derived from it. Both go through pre-allocated buffers so this
-    // can be called repeatedly (pan / zoom transitions) without GC churn.
-    const updateOrbit = (cx: DD, cy: DD, targetIter: number) => {
-      const length = computeReferenceOrbitQS(cx, cy, targetIter, orbitReData, orbitImData);
-      orbitReTex.needsUpdate = true;
-      orbitImTex.needsUpdate = true;
-
-      buildBLA(length, orbitReData, orbitImData, { ab: blaAB, abLo: blaABLo, r: blaR, numEntries: blaNumEntries });
-      blaABTex.needsUpdate = true;
-      blaABLoTex.needsUpdate = true;
-      blaRTex.needsUpdate = true;
-
-      const numEntriesUniform = material.uniforms.blaNumEntries.value as Float32Array;
-      for (let i = 0; i < BLA_MAX_LEVELS; i++) numEntriesUniform[i] = blaNumEntries[i];
-
-      const cxQS = ddToQS(cx);
-      const cyQS = ddToQS(cy);
-      material.uniforms.orbitCenter0.value.set(cxQS[0], cyQS[0]);
-      material.uniforms.orbitCenter1.value.set(cxQS[1], cyQS[1]);
-      material.uniforms.orbitCenter2.value.set(cxQS[2], cyQS[2]);
-      material.uniforms.orbitCenter3.value.set(cxQS[3], cyQS[3]);
-      material.uniforms.orbitLength.value = length;
-
-      // Expose to the debug overlay. length < targetIter means the reference
-      // orbit escaped early and BLA higher levels are likely all empty.
-      setOrbitStats({ length, targetIter });
-    };
-
-    // ── Pull-based render loop ─────────────────────────────────────────
-    // We keep the canvas stale until someone explicitly requests a frame.
-    // Coalesces multiple requests per tick into a single renderer.render().
-    // Idle tab settles to 0% GPU instead of burning 60 Hz on a static image.
-    const BASELINE_DPR = Math.min(window.devicePixelRatio, 2);
-    const SUPERSAMPLE_DPR = Math.min(BASELINE_DPR * 2, 4);
-    const IDLE_SUPERSAMPLE_MS = 300;
-
-    let needsRender = false;
-    let rafScheduled = false;
-    let isSupersampled = false;
-    let idleTimer: ReturnType<typeof setTimeout> | null = null;
-
-    const applyPixelRatio = (ratio: number) => {
-      renderer.setPixelRatio(ratio);
-      // Pass `false` so three.js only resizes the drawing buffer, not the
-      // canvas CSS box — we manage that ourselves via innerWidth/innerHeight.
-      renderer.setSize(window.innerWidth, window.innerHeight, false);
-    };
-
-    const requestRender = () => {
-      needsRender = true;
-      if (rafScheduled) return;
-      rafScheduled = true;
-      requestAnimationFrame(() => {
-        rafScheduled = false;
-        if (!needsRender) return;
-        needsRender = false;
-        renderer.render(scene, camera);
-      });
-    };
-
-    // Any real activity cancels supersample, resets the idle timer, and
-    // queues a render. Smooth-zoom ticks funnel through here via the
-    // controls' onRenderRequest hook.
-    const markActive = () => {
-      if (isSupersampled) {
-        isSupersampled = false;
-        applyPixelRatio(BASELINE_DPR);
-      }
-      if (idleTimer !== null) clearTimeout(idleTimer);
-      idleTimer = setTimeout(() => {
-        // Only supersample once idle animation is fully settled. The
-        // controls.animating check catches mid-transition pauses.
-        if (controls.animating) return;
-        isSupersampled = true;
-        applyPixelRatio(SUPERSAMPLE_DPR);
-        requestRender();
-      }, IDLE_SUPERSAMPLE_MS);
-      requestRender();
-    };
-
-    controls.onRenderRequest = markActive;
-    controls.onDebugToggle = () => {
-      const u = material.uniforms.debugMode;
-      const next = u.value > 0.5 ? 0.0 : 1.0;
-      u.value = next;
-      setIsDebugMode(next > 0.5);
-      markActive();
-    };
-
-    // Wrap the synchronous orbit+BLA compute so the loading overlay has a
-    // chance to paint before we block the main thread. Two RAFs: the first
-    // lets React flush the isComputingOrbit=true state; the second runs
-    // after the browser has painted it. Multiple requests during the wait
-    // coalesce via latestParams — only the most-recent (cx, cy, targetIter)
-    // actually runs.
-    //
-    // Below this iteration count the compute is fast enough (~tens of ms)
-    // that the overlay would just flicker in and out — skip it entirely.
-    const LOADING_OVERLAY_ITER_GATE = 12000;
-    let schedulePending = false;
-    let latestParams: { cx: DD; cy: DD; targetIter: number } | null = null;
-
-    const runPendingCompute = () => {
-      const params = latestParams;
-      latestParams = null;
-      schedulePending = false;
-      if (params) {
-        updateOrbit(params.cx, params.cy, params.targetIter);
-        markActive();
-      }
-    };
-
-    const scheduleOrbitCompute = (cx: DD, cy: DD, targetIter: number) => {
-      latestParams = { cx, cy, targetIter };
-      if (schedulePending) return;
-      schedulePending = true;
-
-      if (targetIter < LOADING_OVERLAY_ITER_GATE) {
-        runPendingCompute();
-        return;
-      }
-
-      setIsComputingOrbit(true);
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          runPendingCompute();
-          setIsComputingOrbit(false);
-        });
-      });
-    };
-
-    controls.onOrbitUpdate = scheduleOrbitCompute;
-    controls.init();
-
-    // Compute initial orbit at origin (through the scheduler so the overlay
-    // shows if the first compute is slow on cold cache).
-    controls.triggerOrbitUpdate();
-    markActive();
-
-    const handleResize = () => {
-      const width = window.innerWidth;
-      const height = window.innerHeight;
-      const newAspect = width / height;
-      camera.left = -1;
-      camera.right = 1;
-      camera.top = 1 / newAspect;
-      camera.bottom = -1 / newAspect;
-      camera.updateProjectionMatrix();
-      // Reset to baseline ratio on resize — the supersample pass will
-      // re-fire from markActive() after the idle window.
-      isSupersampled = false;
-      applyPixelRatio(BASELINE_DPR);
-      plane.geometry.dispose();
-      plane.geometry = new THREE.PlaneGeometry(2, 2 / newAspect);
-      material.uniforms.aspect.value = newAspect;
-      markActive();
-    };
-
-    handleResize();
-    window.addEventListener("resize", handleResize);
-
-    return () => {
-      window.removeEventListener("resize", handleResize);
-      if (idleTimer !== null) clearTimeout(idleTimer);
-      controls.cleanup();
-      geometry.dispose();
-      material.dispose();
-      orbitReTex.dispose();
-      orbitImTex.dispose();
-      blaABTex.dispose();
-      blaABLoTex.dispose();
-      blaRTex.dispose();
-      renderer.dispose();
-      if (container.contains(renderer.domElement)) container.removeChild(renderer.domElement);
-    };
-  }, [theme.resolvedTheme]);
-
-  return (
-    <>
-      <div ref={containerRef} className="fixed inset-0" />
-      <NavigationControls
-        onZoomIn={() => controlsRef.current?.zoomIn()}
-        onZoomOut={() => controlsRef.current?.zoomOut()}
-        onMove={(direction) => controlsRef.current?.move(direction)}
-        onReset={() => controlsRef.current?.reset()}
-      />
-      <ZoomIndicator zoom={currentZoom} />
-      {isComputingOrbit && (
-        <div className="fixed top-4 left-4 flex items-center gap-2 rounded-md bg-black/60 px-3 py-2 text-sm text-white backdrop-blur-xs">
-          <div className="h-3 w-3 animate-spin rounded-full border-2 border-white/30 border-t-white" />
-          Computing reference orbit…
-        </div>
-      )}
-      {isDebugMode && (
-        <div className="fixed top-20 right-4 min-w-[220px] rounded-md bg-black/70 px-3 py-2 font-mono text-xs text-white backdrop-blur-xs">
-          <div className="mb-1 text-[10px] tracking-wider text-white/50 uppercase">Debug [press D]</div>
-          <div>orbit len: {orbitStats.length.toLocaleString()}</div>
-          <div>target iter: {orbitStats.targetIter.toLocaleString()}</div>
-          <div className={orbitStats.length < orbitStats.targetIter ? "text-yellow-300" : "text-green-300"}>
-            {orbitStats.length < orbitStats.targetIter ? "ref escaped early" : "ref full depth"}
-          </div>
-          <div className="mt-2 border-t border-white/10 pt-1 text-[10px] leading-tight text-white/60">
-            <div>
-              <span className="text-red-400">R</span> iter ceiling
-            </div>
-            <div>
-              <span className="text-green-400">G</span> clean escape
-            </div>
-            <div>
-              <span className="text-cyan-300">C</span> BLA-dominated
-            </div>
-            <div>
-              <span className="text-blue-400">B</span> direct-QS fallback
-            </div>
-            <div>
-              <span className="text-fuchsia-400">M</span> glitched
-            </div>
-          </div>
-        </div>
-      )}
-    </>
-  );
-}
