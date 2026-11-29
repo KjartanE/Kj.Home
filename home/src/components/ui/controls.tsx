@@ -1,9 +1,16 @@
-import type { ReactNode } from "react";
+import { Children, Fragment, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
-/** Building blocks for a Sketch's Controls in the Rail. All plain ink on Paper. */
+/**
+ * Building blocks for a Sketch's Controls in the Rail. All plain ink on Paper, lettered onto its ruling: every
+ * row is one 24px lane between two heavy rules, rows stack with no gaps between them, and a label's column is
+ * 10 characters plus two squares, so values and boxes start on a heavy rule.
+ */
 
-/** A titled group of Controls, separated from the previous group by a gap. */
+/**
+ * A titled group of Controls, one empty lane below the previous group. The group and each of its rows are
+ * scroll-snap points, so the scrolling Controls always come to rest in their lanes.
+ */
 export function ControlGroup({
   title,
   children,
@@ -14,7 +21,7 @@ export function ControlGroup({
   className?: string;
 }) {
   return (
-    <section className={cn("space-y-1.5 pt-3", className)}>
+    <section className={cn("snap-start pt-6 *:snap-start", className)}>
       {title && <h2 className="text-ink-soft">{title}</h2>}
       {children}
     </section>
@@ -34,7 +41,7 @@ export function Field({
   className?: string;
 }) {
   return (
-    <div className={cn("grid grid-cols-[10ch_minmax(0,1fr)] items-center gap-x-2", className)}>
+    <div className={cn("grid grid-cols-[10ch_minmax(0,1fr)] items-start gap-x-4", className)}>
       {htmlFor ? (
         <label htmlFor={htmlFor} className="truncate">
           {label}
@@ -50,14 +57,40 @@ export function Field({
 /** A live value the Sketch reports: `zoom  1.2e4`, `generation  120`. */
 export function Readout({ label, children, className }: { label: string; children: ReactNode; className?: string }) {
   return (
-    <div className={cn("grid grid-cols-[10ch_minmax(0,1fr)] gap-x-2", className)}>
+    <div className={cn("grid grid-cols-[10ch_minmax(0,1fr)] gap-x-4", className)}>
       <span className="truncate text-ink-soft">{label}</span>
       <span className="tabular-nums">{children}</span>
     </div>
   );
 }
 
-/** A quiet line of guidance, such as keyboard shortcuts: `keys: space play · s step`. */
+/** What joins a hint's items: `drag to pan · scroll to zoom`. */
+const HINT_SEPARATOR = " · ";
+
+/**
+ * A quiet line of guidance, such as keyboard shortcuts: `keys: space play · s step`. Items joined by ` · ` keep
+ * together: a hint too long for one line wraps between them, never inside one, so `esc unfollow` is never split.
+ */
 export function Hint({ children, className }: { children: ReactNode; className?: string }) {
-  return <p className={cn("text-ink-soft", className)}>{children}</p>;
+  return (
+    <p className={cn("text-ink-soft", className)}>
+      {Children.map(children, (child) => (typeof child === "string" ? hintItems(child) : child))}
+    </p>
+  );
+}
+
+/** `a · b` as items that each wrap as one, the dot kept at the end of the item before it. */
+function hintItems(text: string): ReactNode {
+  const items = text.split(HINT_SEPARATOR);
+  if (items.length === 1) return text;
+  return items.map((item, index) => (
+    <Fragment key={index}>
+      {index > 0 && " "}
+      {/* An item longer than the whole line still wraps inside itself rather than overflow. */}
+      <span className="inline-block max-w-full">
+        {item}
+        {index < items.length - 1 && <span aria-hidden="true">{" ·"}</span>}
+      </span>
+    </Fragment>
+  ));
 }

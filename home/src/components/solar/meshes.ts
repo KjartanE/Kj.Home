@@ -1,264 +1,181 @@
 import * as THREE from "three";
+import type { Paper } from "@/lib/paper";
 import { auToScene, heliocentricAU } from "./kepler";
 import type { PlanetDef } from "./types";
 
 /**
- * The scene's objects. Each builder returns what it made plus a `dispose` that frees every
- * geometry, material and texture it created, so the scene can tear down without leaks.
+ * The scene's objects, drawn in ink: paper bodies with ink outlines, the side of each away from the Sun hatched,
+ * and ink lines for orbits and rings. Each builder returns what it made plus a `dispose` that frees the geometry it
+ * created; the materials are the `Ink`'s, shared, and freed with it.
  */
 
 // Visual scale: sun radius in scene units.
 const SUN_RADIUS = 3;
+/** Saturn's rings, as multiples of its radius: three ink circles from the inner edge to the outer. */
+const RING_RADII = [1.35, 1.75, 2.15];
 
-const coronaVertexShader = `
+const bodyVertexShader = /* glsl */ `
   varying vec3 vNormal;
-  varying vec3 vViewDir;
+  varying vec3 vWorld;
+
   void main() {
-    vNormal = normalize(normalMatrix * normal);
-    vec4 mv = modelViewMatrix * vec4(position, 1.0);
-    vViewDir = normalize(-mv.xyz);
-    gl_Position = projectionMatrix * mv;
+    vec4 world = modelMatrix * vec4(position, 1.0);
+    vWorld = world.xyz;
+    vNormal = normalize(mat3(modelMatrix) * normal);
+    gl_Position = projectionMatrix * viewMatrix * world;
   }
 `;
 
-const coronaFragmentShader = `
-  uniform vec3 color;
-  uniform float intensity;
+// Colours arrive as sRGB and are written as they are.
+const bodyFragmentShader = /* glsl */ `
+  uniform vec3 ink;
+  uniform vec3 paper;
+  /** Device pixels per CSS pixel, so lines keep their width in CSS pixels. */
+  uniform float ratio;
+  /** 1 hatches the side away from the Sun; 0 leaves it paper (the Sun itself). */
+  uniform float hatched;
   varying vec3 vNormal;
-  varying vec3 vViewDir;
+  varying vec3 vWorld;
+
   void main() {
-    float rim = 1.0 - abs(dot(vNormal, vViewDir));
-    float f = pow(rim, 2.3) * intensity;
-    gl_FragColor = vec4(color * f, f);
+    vec3 normal = normalize(vNormal);
+
+    // The outline: where the surface turns away from the eye, about 1.25 CSS pixels wide whatever the body's size.
+    float facing = dot(normal, normalize(cameraPosition - vWorld));
+    float width = fwidth(facing) * 1.25 * ratio;
+    float outline = 1.0 - smoothstep(width * 0.5, width * 1.5, facing);
+
+    // The night side, away from the Sun at the origin: hatched at 45 degrees, a line every 2.5 CSS pixels.
+    float lit = dot(normal, normalize(-vWorld));
+    float night = hatched * (1.0 - smoothstep(-0.04, 0.04, lit));
+    float along = (gl_FragCoord.x + gl_FragCoord.y) * 0.70710678 / ratio;
+    float fromLine = abs(fract(along / 2.5) - 0.5) * 2.5;
+    float hatch = 1.0 - smoothstep(0.4 - 0.5 / ratio, 0.4 + 0.5 / ratio, fromLine);
+
+    gl_FragColor = vec4(mix(paper, ink, max(outline, night * hatch)), 1.0);
   }
 `;
 
-const atmosphereFragmentShader = `
-  uniform vec3 color;
-  varying vec3 vNormal;
-  varying vec3 vViewDir;
-  void main() {
-    float rim = 1.0 - abs(dot(vNormal, vViewDir));
-    float f = pow(rim, 4.0) * 1.1;
-    gl_FragColor = vec4(color * f, f);
-  }
-`;
-
-function makeStarTexture(): THREE.Texture {
-  const canvas = document.createElement("canvas");
-  canvas.width = 64;
-  canvas.height = 64;
-  const ctx = canvas.getContext("2d")!;
-  const grad = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
-  grad.addColorStop(0, "rgba(255,255,255,1)");
-  grad.addColorStop(0.3, "rgba(255,255,255,0.6)");
-  grad.addColorStop(1, "rgba(255,255,255,0)");
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 64, 64);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.needsUpdate = true;
-  return tex;
+/** `css` (any CSS colour) as the 0–1 sRGB channels the body shader writes straight to the canvas. */
+function srgb(css: string, into = new THREE.Vector3()): THREE.Vector3 {
+  const channels = { r: 0, g: 0, b: 0 };
+  new THREE.Color(css).getRGB(channels, THREE.SRGBColorSpace);
+  return into.set(channels.r, channels.g, channels.b);
 }
 
-export function buildStarfield(): { points: THREE.Points; dispose: () => void } {
-  const count = 3500;
-  const positions = new Float32Array(count * 3);
-  const colors = new Float32Array(count * 3);
-  for (let i = 0; i < count; i++) {
-    // uniform sphere sampling
-    const u = Math.random();
-    const v = Math.random();
-    const theta = 2 * Math.PI * u;
-    const phi = Math.acos(2 * v - 1);
-    const r = 700 + Math.random() * 100;
-    positions[i * 3] = r * Math.sin(phi) * Math.cos(theta);
-    positions[i * 3 + 1] = r * Math.sin(phi) * Math.sin(theta);
-    positions[i * 3 + 2] = r * Math.cos(phi);
-    const tint = 0.7 + Math.random() * 0.3;
-    colors[i * 3] = tint;
-    colors[i * 3 + 1] = tint;
-    colors[i * 3 + 2] = tint * (0.9 + Math.random() * 0.1);
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
-  const texture = makeStarTexture();
-  const mat = new THREE.PointsMaterial({
-    size: 1.8,
-    map: texture,
-    transparent: true,
-    vertexColors: true,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    sizeAttenuation: false
-  });
-  return {
-    points: new THREE.Points(geo, mat),
-    dispose: () => {
-      geo.dispose();
-      mat.dispose();
-      texture.dispose();
-    }
+/** The scene's materials, all in one ink: build once, share, and dispose together. */
+export interface Ink {
+  /** Paper with an ink outline and its night side hatched: every planet and moon. */
+  body: THREE.ShaderMaterial;
+  /** Paper with an ink outline: the Sun. */
+  sun: THREE.ShaderMaterial;
+  orbit: THREE.LineBasicMaterial;
+  ring: THREE.LineBasicMaterial;
+  /** Solid ink: the Sun's rays and centre. */
+  solid: THREE.LineBasicMaterial;
+  dot: THREE.MeshBasicMaterial;
+  /** Keeps outlines and hatching their width in CSS pixels at `ratio` device pixels to one. */
+  setRatio: (ratio: number) => void;
+  /** Redraws everything in `paper`'s ink, with the bodies filled in its paper. */
+  setPaper: (paper: Paper) => void;
+  dispose: () => void;
+}
+
+/** The materials for `paper`'s ink on its paper, at `ratio` device pixels to a CSS one. */
+export function createInk(paper: Paper, ratio: number): Ink {
+  const uniforms = {
+    ink: { value: srgb(paper.ink) },
+    paper: { value: srgb(paper.paper) },
+    ratio: { value: ratio }
   };
+  const shaded = (hatched: number) =>
+    new THREE.ShaderMaterial({
+      uniforms: { ...uniforms, hatched: { value: hatched } },
+      vertexShader: bodyVertexShader,
+      fragmentShader: bodyFragmentShader
+    });
+  const color = new THREE.Color(paper.ink);
+  const line = (opacity: number) => new THREE.LineBasicMaterial({ color, transparent: opacity < 1, opacity });
+
+  const ink = {
+    body: shaded(1),
+    sun: shaded(0),
+    orbit: line(0.45),
+    ring: line(0.8),
+    solid: line(1),
+    dot: new THREE.MeshBasicMaterial({ color })
+  };
+  return {
+    ...ink,
+    setRatio: (next) => {
+      uniforms.ratio.value = next;
+    },
+    setPaper: (next) => {
+      srgb(next.ink, uniforms.ink.value);
+      srgb(next.paper, uniforms.paper.value);
+      for (const material of [ink.orbit, ink.ring, ink.solid, ink.dot]) material.color.set(next.ink);
+    },
+    dispose: () => Object.values(ink).forEach((material) => material.dispose())
+  };
+}
+
+/** A circle of `segments` in the XY plane, for a line loop. */
+function circle(radius: number, segments: number): THREE.BufferGeometry {
+  const points = Array.from({ length: segments }, (_, i) => {
+    const angle = (i / segments) * Math.PI * 2;
+    return new THREE.Vector3(Math.cos(angle) * radius, Math.sin(angle) * radius, 0);
+  });
+  return new THREE.BufferGeometry().setFromPoints(points);
 }
 
 export interface Sun {
   group: THREE.Group;
-  /** The photosphere: the part a click can hit. */
+  /** The disc: the part a click can hit. */
   core: THREE.Mesh;
+  /** The rays and the centre, which always face the camera: turn it with the camera before drawing. */
+  billboard: THREE.Group;
   dispose: () => void;
 }
 
-export function buildSun(): Sun {
+/** ☉: a paper disc with an ink outline, a dot at its centre and short rays around it. */
+export function buildSun(ink: Ink): Sun {
   const group = new THREE.Group();
   group.name = "Sun";
   group.userData.body = "Sun";
 
-  // Photosphere: emissive sphere, texture via canvas noise for surface variation.
-  const texCanvas = document.createElement("canvas");
-  texCanvas.width = 512;
-  texCanvas.height = 256;
-  const ctx = texCanvas.getContext("2d")!;
-  const grad = ctx.createLinearGradient(0, 0, 512, 0);
-  grad.addColorStop(0, "#ffb347");
-  grad.addColorStop(0.5, "#ffe27a");
-  grad.addColorStop(1, "#ffb347");
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 512, 256);
-  for (let i = 0; i < 2500; i++) {
-    const x = Math.random() * 512;
-    const y = Math.random() * 256;
-    const r = 2 + Math.random() * 6;
-    const a = 0.05 + Math.random() * 0.15;
-    ctx.fillStyle = `rgba(255, ${140 + Math.random() * 80}, ${40 + Math.random() * 40}, ${a})`;
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  const sunTex = new THREE.CanvasTexture(texCanvas);
-  sunTex.colorSpace = THREE.SRGBColorSpace;
-
-  const coreMat = new THREE.MeshBasicMaterial({ map: sunTex });
-  const core = new THREE.Mesh(new THREE.SphereGeometry(SUN_RADIUS, 64, 32), coreMat);
+  const core = new THREE.Mesh(new THREE.SphereGeometry(SUN_RADIUS, 64, 32), ink.sun);
   core.name = "Sun";
   core.userData.body = "Sun";
   group.add(core);
 
-  // Inner corona
-  const innerCoronaMat = new THREE.ShaderMaterial({
-    uniforms: {
-      color: { value: new THREE.Color("#ffcf5a") },
-      intensity: { value: 1.4 }
-    },
-    vertexShader: coronaVertexShader,
-    fragmentShader: coronaFragmentShader,
-    transparent: true,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    side: THREE.BackSide
-  });
-  const innerCorona = new THREE.Mesh(new THREE.SphereGeometry(SUN_RADIUS * 1.15, 64, 32), innerCoronaMat);
-  group.add(innerCorona);
+  // Sixteen rays, long and short in turn, just clear of the disc.
+  const rays: THREE.Vector3[] = [];
+  for (let i = 0; i < 16; i++) {
+    const angle = (i / 16) * Math.PI * 2;
+    const direction = new THREE.Vector3(Math.cos(angle), Math.sin(angle), 0);
+    rays.push(direction.clone().multiplyScalar(SUN_RADIUS * 1.14));
+    rays.push(direction.clone().multiplyScalar(SUN_RADIUS * (i % 2 ? 1.26 : 1.39)));
+  }
+  const rayGeometry = new THREE.BufferGeometry().setFromPoints(rays);
+  const centreGeometry = new THREE.CircleGeometry(SUN_RADIUS * 0.08, 24);
+  const centre = new THREE.Mesh(centreGeometry, ink.dot);
+  // Just in front of the disc's face, towards the camera.
+  centre.position.z = SUN_RADIUS * 1.02;
 
-  // Outer corona — much larger, fades further
-  const outerCoronaMat = innerCoronaMat.clone();
-  outerCoronaMat.uniforms = {
-    color: { value: new THREE.Color("#ff8a2a") },
-    intensity: { value: 0.8 }
-  };
-  const outerCorona = new THREE.Mesh(new THREE.SphereGeometry(SUN_RADIUS * 1.7, 64, 32), outerCoronaMat);
-  group.add(outerCorona);
-
-  // Flare sprite for lens-like glow
-  const flareCanvas = document.createElement("canvas");
-  flareCanvas.width = 256;
-  flareCanvas.height = 256;
-  const fctx = flareCanvas.getContext("2d")!;
-  const fg = fctx.createRadialGradient(128, 128, 0, 128, 128, 128);
-  fg.addColorStop(0, "rgba(255, 220, 140, 1)");
-  fg.addColorStop(0.2, "rgba(255, 170, 60, 0.5)");
-  fg.addColorStop(0.6, "rgba(255, 100, 30, 0.1)");
-  fg.addColorStop(1, "rgba(255, 80, 20, 0)");
-  fctx.fillStyle = fg;
-  fctx.fillRect(0, 0, 256, 256);
-  const flareTex = new THREE.CanvasTexture(flareCanvas);
-  const flareMat = new THREE.SpriteMaterial({
-    map: flareTex,
-    transparent: true,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false
-  });
-  const flare = new THREE.Sprite(flareMat);
-  flare.scale.set(SUN_RADIUS * 5, SUN_RADIUS * 5, 1);
-  group.add(flare);
+  const billboard = new THREE.Group();
+  billboard.add(new THREE.LineSegments(rayGeometry, ink.solid), centre);
+  group.add(billboard);
 
   return {
     group,
     core,
+    billboard,
     dispose: () => {
       core.geometry.dispose();
-      coreMat.dispose();
-      sunTex.dispose();
-      innerCorona.geometry.dispose();
-      innerCoronaMat.dispose();
-      outerCorona.geometry.dispose();
-      outerCoronaMat.dispose();
-      flareTex.dispose();
-      flareMat.dispose();
+      rayGeometry.dispose();
+      centreGeometry.dispose();
     }
   };
-}
-
-function makePlanetTexture(baseColor: string, seed: number): THREE.Texture {
-  const canvas = document.createElement("canvas");
-  canvas.width = 256;
-  canvas.height = 128;
-  const ctx = canvas.getContext("2d")!;
-  ctx.fillStyle = baseColor;
-  ctx.fillRect(0, 0, 256, 128);
-  // Simple banded/mottled shading using seed for variety
-  const rand = (() => {
-    let s = seed;
-    return () => {
-      s = (s * 9301 + 49297) % 233280;
-      return s / 233280;
-    };
-  })();
-  for (let i = 0; i < 400; i++) {
-    const x = rand() * 256;
-    const y = rand() * 128;
-    const r = 4 + rand() * 18;
-    const alpha = 0.05 + rand() * 0.2;
-    const light = rand() > 0.5;
-    ctx.fillStyle = light ? `rgba(255,255,255,${alpha})` : `rgba(0,0,0,${alpha})`;
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  return tex;
-}
-
-function makeRingTexture(): THREE.Texture {
-  const canvas = document.createElement("canvas");
-  canvas.width = 512;
-  canvas.height = 1;
-  const ctx = canvas.getContext("2d")!;
-  const grad = ctx.createLinearGradient(0, 0, 512, 0);
-  grad.addColorStop(0, "rgba(0,0,0,0)");
-  grad.addColorStop(0.15, "rgba(210,190,150,0.9)");
-  grad.addColorStop(0.35, "rgba(200,170,120,0.6)");
-  grad.addColorStop(0.45, "rgba(0,0,0,0)"); // Cassini division
-  grad.addColorStop(0.55, "rgba(220,200,170,0.85)");
-  grad.addColorStop(0.8, "rgba(180,150,110,0.5)");
-  grad.addColorStop(1, "rgba(0,0,0,0)");
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 512, 1);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
 }
 
 export interface MoonInstance {
@@ -278,7 +195,7 @@ export interface PlanetInstance {
   dispose: () => void;
 }
 
-export function buildPlanet(def: PlanetDef): PlanetInstance {
+export function buildPlanet(def: PlanetDef, ink: Ink): PlanetInstance {
   const group = new THREE.Group();
   group.name = def.name;
 
@@ -286,74 +203,22 @@ export function buildPlanet(def: PlanetDef): PlanetInstance {
   tiltGroup.rotation.z = (def.facts.tiltDeg * Math.PI) / 180;
   group.add(tiltGroup);
 
-  const tex = makePlanetTexture(def.color, def.name.charCodeAt(0) * 137 + def.name.length);
-  const material = new THREE.MeshStandardMaterial({
-    map: tex,
-    roughness: 0.85,
-    metalness: 0.0
-  });
-  const planetMesh = new THREE.Mesh(new THREE.SphereGeometry(def.displayRadius, 48, 24), material);
+  const planetMesh = new THREE.Mesh(new THREE.SphereGeometry(def.displayRadius, 48, 24), ink.body);
   planetMesh.name = def.name;
   planetMesh.userData.body = def.name;
   tiltGroup.add(planetMesh);
 
-  const disposers: Array<() => void> = [
-    () => planetMesh.geometry.dispose(),
-    () => material.dispose(),
-    () => tex.dispose()
-  ];
+  const disposers: Array<() => void> = [() => planetMesh.geometry.dispose()];
 
-  // Rings
+  // Rings: ink circles in the planet's equatorial plane. The paper disc hides the far side behind it.
   if (def.hasRings) {
-    const inner = def.displayRadius * 1.3;
-    const outer = def.displayRadius * 2.2;
-    const ringGeo = new THREE.RingGeometry(inner, outer, 96);
-    // Remap UVs so a 1D radial gradient stretches across the ring
-    const pos = ringGeo.attributes.position as THREE.BufferAttribute;
-    const uv = ringGeo.attributes.uv as THREE.BufferAttribute;
-    for (let i = 0; i < pos.count; i++) {
-      const x = pos.getX(i);
-      const y = pos.getY(i);
-      const r = Math.sqrt(x * x + y * y);
-      const t = (r - inner) / (outer - inner);
-      uv.setXY(i, t, 0.5);
+    for (const multiple of RING_RADII) {
+      const geometry = circle(def.displayRadius * multiple, 128);
+      const ring = new THREE.LineLoop(geometry, ink.ring);
+      ring.rotation.x = Math.PI / 2;
+      tiltGroup.add(ring);
+      disposers.push(() => geometry.dispose());
     }
-    uv.needsUpdate = true;
-
-    const ringTex = makeRingTexture();
-    const ringMat = new THREE.MeshBasicMaterial({
-      map: ringTex,
-      transparent: true,
-      side: THREE.DoubleSide,
-      depthWrite: false
-    });
-    const ring = new THREE.Mesh(ringGeo, ringMat);
-    ring.rotation.x = Math.PI / 2;
-    tiltGroup.add(ring);
-    disposers.push(() => {
-      ringGeo.dispose();
-      ringMat.dispose();
-      ringTex.dispose();
-    });
-  }
-
-  // Earth atmosphere halo
-  if (def.name === "Earth") {
-    const atmoMat = new THREE.ShaderMaterial({
-      uniforms: { color: { value: new THREE.Color("#6aa6ff") } },
-      vertexShader: coronaVertexShader,
-      fragmentShader: atmosphereFragmentShader,
-      transparent: true,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.BackSide
-    });
-    const atmo = new THREE.Mesh(new THREE.SphereGeometry(def.displayRadius * 1.08, 48, 24), atmoMat);
-    tiltGroup.add(atmo);
-    disposers.push(() => {
-      atmo.geometry.dispose();
-      atmoMat.dispose();
-    });
   }
 
   // Moons
@@ -362,18 +227,12 @@ export function buildPlanet(def: PlanetDef): PlanetInstance {
     moonGroup.name = `${def.name}/${m.name}-pivot`;
     group.add(moonGroup);
 
-    const mtex = makePlanetTexture(m.color, m.name.charCodeAt(0) * 91);
-    const mmat = new THREE.MeshStandardMaterial({ map: mtex, roughness: 0.95, metalness: 0 });
-    const mmesh = new THREE.Mesh(new THREE.SphereGeometry(m.displayRadius, 24, 12), mmat);
+    const mmesh = new THREE.Mesh(new THREE.SphereGeometry(m.displayRadius, 24, 12), ink.body);
     mmesh.name = m.name;
     mmesh.userData.body = m.name;
     mmesh.position.x = m.displayDistance;
     moonGroup.add(mmesh);
-    disposers.push(() => {
-      mmesh.geometry.dispose();
-      mmat.dispose();
-      mtex.dispose();
-    });
+    disposers.push(() => mmesh.geometry.dispose());
 
     return {
       name: m.name,
@@ -393,7 +252,7 @@ export function buildPlanet(def: PlanetDef): PlanetInstance {
   };
 }
 
-function buildOrbitLine(def: PlanetDef, jd: number): THREE.Line {
+function buildOrbitLine(def: PlanetDef, jd: number, ink: Ink): THREE.Line {
   // Sample the planet's orbit at the current epoch by stepping mean longitude
   // around the full ellipse while freezing the secular rates.
   const N = 256;
@@ -409,21 +268,16 @@ function buildOrbitLine(def: PlanetDef, jd: number): THREE.Line {
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-  const mat = new THREE.LineBasicMaterial({ color: 0x4a5070, transparent: true, opacity: 0.35 });
-  return new THREE.Line(geo, mat);
+  return new THREE.Line(geo, ink.orbit);
 }
 
-/** Every planet's orbit, traced at Julian date `jd`. */
-export function buildOrbits(planets: PlanetDef[], jd: number): { group: THREE.Group; dispose: () => void } {
+/** Every planet's orbit, traced at Julian date `jd`, in ink. */
+export function buildOrbits(planets: PlanetDef[], jd: number, ink: Ink): { group: THREE.Group; dispose: () => void } {
   const group = new THREE.Group();
-  const lines = planets.map((def) => buildOrbitLine(def, jd));
+  const lines = planets.map((def) => buildOrbitLine(def, jd, ink));
   lines.forEach((line) => group.add(line));
   return {
     group,
-    dispose: () =>
-      lines.forEach((line) => {
-        line.geometry.dispose();
-        (line.material as THREE.Material).dispose();
-      })
+    dispose: () => lines.forEach((line) => line.geometry.dispose())
   };
 }

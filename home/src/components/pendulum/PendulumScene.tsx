@@ -2,8 +2,9 @@
 
 import { useEffect, useRef } from "react";
 import * as THREE from "three";
-import { NO_WEBGL, usePausedRef } from "@/components/shell/contract";
+import { NO_WEBGL, usePaper, usePausedRef } from "@/components/shell/contract";
 import { observeSize } from "@/lib/observe-size";
+import type { Paper } from "@/lib/paper";
 import { ThreeCleanup } from "@/lib/three/cleanup";
 import { DoublePendulum } from "./DoublePendulum";
 import type { PendulumSettings } from "./settings";
@@ -17,15 +18,24 @@ interface PendulumSceneProps {
   onError: (message: string) => void;
 }
 
-/** A double pendulum on white, hinged in the middle of the frame, one unit to a CSS pixel. */
+/**
+ * A double pendulum hinged in the middle of the frame, one unit to a CSS pixel, over the Paper's ruling or on the
+ * plain Paper, its arms in the Paper's ink.
+ */
 export function PendulumScene({ settings, onError }: PendulumSceneProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const settingsRef = useRef(settings);
+  const paper = usePaper();
+  const paperRef = useRef(paper);
   const pausedRef = usePausedRef();
 
   useEffect(() => {
     settingsRef.current = settings;
   }, [settings]);
+
+  useEffect(() => {
+    paperRef.current = paper;
+  }, [paper]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -44,16 +54,20 @@ export function PendulumScene({ settings, onError }: PendulumSceneProps) {
     container.appendChild(canvas);
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0xffffff);
     const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 1000);
     camera.position.z = 100;
     const pendulum = new DoublePendulum(scene);
 
     let applied: PendulumSettings | null = null;
+    let appliedPaper: Paper | null = null;
     const applySettings = (): boolean => {
-      if (settingsRef.current === applied) return false;
+      if (settingsRef.current === applied && paperRef.current === appliedPaper) return false;
       applied = settingsRef.current;
+      appliedPaper = paperRef.current;
       pendulum.apply(applied);
+      pendulum.setInk(appliedPaper.ink);
+      // The canvas has alpha: left clear, the Paper's ruling shows through wherever the pendulum isn't drawn.
+      scene.background = applied.grid ? null : new THREE.Color(appliedPaper.paper);
       return true;
     };
 

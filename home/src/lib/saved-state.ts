@@ -6,19 +6,19 @@ export interface StorageLike {
 
 export interface SavedStateStore {
   /** Changes whenever the sketch is reset; pass the value seen at mount to `write`. */
-  epoch(slug: string): number;
+  epoch(key: string): number;
   /** The saved state fitted to `defaults`, or `defaults` when nothing usable is saved. */
-  read<T>(slug: string, version: number, defaults: T): T;
+  read<T>(key: string, version: number, defaults: T): T;
   /** Ignored when `epoch` is from before the sketch's last reset. */
-  write<T>(slug: string, version: number, value: T, epoch: number): void;
+  write<T>(key: string, version: number, value: T, epoch: number): void;
   /** Forgets the sketch's saved state, and drops writes from anything opened before now. */
-  clear(slug: string): void;
+  clear(key: string): void;
 }
 
 const KEY_PREFIX = "kj.home:sketch:";
 
-function keyFor(slug: string): string {
-  return `${KEY_PREFIX}${slug}`;
+function keyFor(key: string): string {
+  return `${KEY_PREFIX}${key}`;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -53,8 +53,9 @@ function fit<T>(defaults: T, saved: unknown): T {
 }
 
 /**
- * Per-sketch saved state in browser storage, as `{ v, data }` JSON under `kj.home:sketch:<slug>`.
- * Storage that is missing, blocked or full behaves like empty storage.
+ * Per-sketch saved state in browser storage, as `{ v, data }` JSON under `kj.home:sketch:<key>`: a Sketch's slug, or a
+ * live Day's address (`kj.home:sketch:genuary/2026/01`). Storage that is missing, blocked or full behaves like empty
+ * storage.
  */
 export function createSavedStateStore(getStorage: () => StorageLike | null): SavedStateStore {
   const epochs = new Map<string, number>();
@@ -68,12 +69,12 @@ export function createSavedStateStore(getStorage: () => StorageLike | null): Sav
     }
   }
 
-  function epoch(slug: string): number {
-    return epochs.get(slug) ?? 0;
+  function epoch(key: string): number {
+    return epochs.get(key) ?? 0;
   }
 
-  function read<T>(slug: string, version: number, defaults: T): T {
-    const raw = attempt((storage) => storage.getItem(keyFor(slug)));
+  function read<T>(key: string, version: number, defaults: T): T {
+    const raw = attempt((storage) => storage.getItem(keyFor(key)));
     if (!raw) return defaults;
     let saved: unknown;
     try {
@@ -85,14 +86,14 @@ export function createSavedStateStore(getStorage: () => StorageLike | null): Sav
     return fit(defaults, saved.data);
   }
 
-  function write<T>(slug: string, version: number, value: T, at: number): void {
-    if (at !== epoch(slug)) return;
-    attempt((storage) => storage.setItem(keyFor(slug), JSON.stringify({ v: version, data: value })));
+  function write<T>(key: string, version: number, value: T, at: number): void {
+    if (at !== epoch(key)) return;
+    attempt((storage) => storage.setItem(keyFor(key), JSON.stringify({ v: version, data: value })));
   }
 
-  function clear(slug: string): void {
-    epochs.set(slug, epoch(slug) + 1);
-    attempt((storage) => storage.removeItem(keyFor(slug)));
+  function clear(key: string): void {
+    epochs.set(key, epoch(key) + 1);
+    attempt((storage) => storage.removeItem(keyFor(key)));
   }
 
   return { epoch, read, write, clear };

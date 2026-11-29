@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { IBM_Plex_Mono } from "next/font/google";
 import { Analytics } from "@vercel/analytics/react";
 import { Shell } from "@/components/shell/Shell";
+import { DARK_PAPER, DARK_QUERY, LIGHT_PAPER } from "@/lib/paper";
 import "./globals.css";
 
 const plexMono = IBM_Plex_Mono({
@@ -41,9 +42,13 @@ export const metadata: Metadata = {
   }
 };
 
+// The browser's own surfaces (its toolbar on phones, the page before the stylesheet loads) follow the Paper.
 export const viewport: Viewport = {
-  themeColor: "#d8c3a0",
-  colorScheme: "light"
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: LIGHT_PAPER.paper },
+    { media: DARK_QUERY, color: DARK_PAPER.paper }
+  ],
+  colorScheme: "light dark"
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

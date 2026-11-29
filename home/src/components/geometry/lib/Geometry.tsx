@@ -1,40 +1,46 @@
 import * as THREE from "three";
 
+/** The one red pencil every figure is drawn in: it reads on both Papers. */
+const PENCIL = 0xff4400;
+/** How strongly construction shows behind the figure it builds. */
+const FAINT_OPACITY = 0.3;
+/** Seconds a shape takes to draw itself in. */
+const DRAW_SECONDS = 3;
+/** Heights above the polar grid (which lies at 0 to 0.1): the figure over its construction, both over the grid. */
+const FIGURE_Y = 0.2;
+const CONSTRUCTION_Y = 0.15;
+/** A dashed edge's dashes and gaps, in world units. */
+const DASH = 0.5;
+const GAP = 0.3;
+
 export interface GeometryOptions {
-  color?: THREE.ColorRepresentation;
-  lineWidth?: number;
-  animationDuration?: number; // in seconds
-  strokeColor?: THREE.ColorRepresentation; // for outlined shapes
-  opacity?: number;
-  segments?: number; // for circles and arcs
-  dot?: boolean; // for circles: also mark the centre
+  /** Construction, drawn faint behind the figure it builds. Without it, a shape is the figure, drawn full. */
+  faint?: boolean;
+  /** For lines: an edge on the far side of a solid, drawn dashed. */
+  dashed?: boolean;
+  /** For circles and arcs: how many straight segments make a full turn. */
+  segments?: number;
+  /** For circles: also mark the centre, where the compass point went. */
+  dot?: boolean;
 }
 
+/** A point on the drawing: the X-Z plane, seen from above with -z up the Stage. */
 export interface Point {
   x: number;
-  y: number;
-  z?: number;
+  z: number;
 }
 
-const DEFAULT_OPTIONS: GeometryOptions = {
-  color: 0x00ff00,
-  lineWidth: 4,
-  animationDuration: 1.5,
-  strokeColor: 0x00ff00,
-  opacity: 1,
-  segments: 64
-};
+const SEGMENTS = 64;
 
 /** A shape being drawn in: `draw` is called with how far along it is, from 0 to 1. */
 interface Animation {
   startTime: number;
-  duration: number;
   completed: boolean;
   draw: (progress: number) => void;
 }
 
 /**
- * The shapes of one construction step. Each shape draws itself in over its `animationDuration`, timed by
+ * The shapes of one construction step, in red pencil. Each shape draws itself in over a few seconds, timed by
  * `update`, so the drawing only advances while its owner keeps calling it.
  */
 export class Geometry {
@@ -48,97 +54,51 @@ export class Geometry {
     this.parent = parent;
   }
 
-  /**
-   * Creates a point at a given position
-   */
-  createPoint(point: Point, options: GeometryOptions = {}): THREE.Mesh {
-    const opts = { ...DEFAULT_OPTIONS, ...options };
-
-    const geometry = new THREE.SphereGeometry(0.1, 32, 32);
-    const material = new THREE.MeshBasicMaterial({ color: opts.strokeColor || opts.color });
-    const mesh = new THREE.Mesh(geometry, material);
-    mesh.position.set(point.x, point.y + 0.1, point.z || 0);
+  /** A dot at `point`, such as where a compass point went or two circles cross. */
+  createPoint(point: Point): THREE.Mesh {
+    const mesh = new THREE.Mesh(new THREE.SphereGeometry(0.1, 32, 32), new THREE.MeshBasicMaterial({ color: PENCIL }));
+    mesh.position.set(point.x, FIGURE_Y + 0.1, point.z);
     this.add(mesh);
-
     return mesh;
   }
 
-  /**
-   * Creates an animated line between two points
-   */
+  /** A line from `start` to `end`, drawn out from `start`. */
   createLine(start: Point, end: Point, options: GeometryOptions = {}): THREE.Line {
-    const opts = { ...DEFAULT_OPTIONS, ...options };
-
-    const startVector = new THREE.Vector3(start.x, start.y, start.z || 0);
-    const endVector = new THREE.Vector3(end.x, end.y, end.z || 0);
+    const y = heightOf(options);
+    const startVector = new THREE.Vector3(start.x, y, start.z);
+    const endVector = new THREE.Vector3(end.x, y, end.z);
 
     // Starts as a single point; the end is drawn out towards `end`
     const geometry = new THREE.BufferGeometry().setFromPoints([startVector, startVector]);
-    const line = new THREE.Line(geometry, this.lineMaterial(opts, opts.strokeColor || opts.color));
+    const line = new THREE.Line(geometry, lineMaterial(options));
+    if (options.dashed) line.computeLineDistances();
     this.add(line);
 
     const current = new THREE.Vector3();
-    this.animate(opts, (progress) => {
+    this.animate((progress) => {
       const positions = (geometry.attributes.position as THREE.BufferAttribute).array;
       current.lerpVectors(startVector, endVector, progress);
-
-      // Update the second point (index 3, 4, 5 in the array)
       positions[3] = current.x;
       positions[4] = current.y;
       positions[5] = current.z;
-
       geometry.attributes.position.needsUpdate = true;
+      // Dashes are laid out along the line's length, so they follow its end as it is drawn out.
+      if (options.dashed) line.computeLineDistances();
     });
 
     return line;
   }
 
-  /**
-   * Creates an animated circle
-   */
+  /** A circle around `center`, grown out from it. */
   createCircle(center: Point, radius: number, options: GeometryOptions = {}): THREE.Line {
-    const opts = { ...DEFAULT_OPTIONS, ...options };
-
-    // A circle in the X-Z plane instead of X-Y
-    const segments = opts.segments || 64;
-    const points: THREE.Vector3[] = [];
-
-    // Initial points with radius 0 (for animation)
-    for (let i = 0; i <= segments; i++) {
-      points.push(new THREE.Vector3(center.x, center.y, center.z || 0));
-    }
-
-    const geometry = new THREE.BufferGeometry().setFromPoints(points);
-    const circle = new THREE.Line(geometry, this.lineMaterial(opts, opts.strokeColor));
-    this.add(circle);
-
-    // A dot at the centre of the circle if the flag is set
-    if (options.dot) {
-      this.createPoint({ x: center.x, y: center.y, z: center.z || 0 }, { strokeColor: opts.strokeColor, dot: true });
-    }
-
-    this.animate(opts, (progress) => {
-      // Grow the circle by recreating its points at the current radius
-      const currentRadius = radius * progress;
-      const positions = (geometry.attributes.position as THREE.BufferAttribute).array;
-
-      for (let i = 0; i <= segments; i++) {
-        const theta = (i / segments) * Math.PI * 2;
-
-        // Position on the X-Z plane (not X-Y)
-        positions[i * 3] = center.x + Math.cos(theta) * currentRadius;
-        positions[i * 3 + 1] = center.y; // Keep Y constant
-        positions[i * 3 + 2] = (center.z || 0) + Math.sin(theta) * currentRadius;
-      }
-
-      geometry.attributes.position.needsUpdate = true;
-    });
-
+    const circle = this.createArc(center, radius, 0, Math.PI * 2, options);
+    if (options.dot) this.createPoint(center);
     return circle;
   }
 
   /**
-   * Creates an animated arc (partial circle)
+   * An arc of the circle around `center`, from `startAngle` to `endAngle` in radians, turning clockwise on the Stage
+   * from 3 o'clock. It grows out from the centre, as the compass opens.
    */
   createArc(
     center: Point,
@@ -147,37 +107,25 @@ export class Geometry {
     endAngle: number,
     options: GeometryOptions = {}
   ): THREE.Line {
-    const opts = { ...DEFAULT_OPTIONS, ...options };
-    const segments = opts.segments || 64;
-
+    const y = heightOf(options);
     // How many segments the arc gets, from its share of a full turn
-    const angleRange = Math.abs(endAngle - startAngle);
-    const arcSegments = Math.max(3, Math.floor((segments * angleRange) / (Math.PI * 2)));
+    const turn = Math.abs(endAngle - startAngle) / (Math.PI * 2);
+    const segments = Math.max(3, Math.round((options.segments ?? SEGMENTS) * turn));
 
-    // Initial points, all at the centre (for animation)
-    const points: THREE.Vector3[] = [];
-    for (let i = 0; i <= arcSegments; i++) {
-      points.push(new THREE.Vector3(center.x, center.y, center.z || 0));
-    }
-
+    // Every point starts at the centre
+    const points = Array.from({ length: segments + 1 }, () => new THREE.Vector3(center.x, y, center.z));
     const geometry = new THREE.BufferGeometry().setFromPoints(points);
-    const arc = new THREE.Line(geometry, this.lineMaterial(opts, opts.strokeColor || opts.color));
+    const arc = new THREE.Line(geometry, lineMaterial(options));
     this.add(arc);
 
-    this.animate(opts, (progress) => {
-      // Grow the arc by recreating its points at the current radius
+    this.animate((progress) => {
       const currentRadius = radius * progress;
       const positions = (geometry.attributes.position as THREE.BufferAttribute).array;
-
-      for (let i = 0; i <= arcSegments; i++) {
-        const theta = startAngle + (i / arcSegments) * (endAngle - startAngle);
-
-        // Position on the X-Z plane (not X-Y)
+      for (let i = 0; i <= segments; i++) {
+        const theta = startAngle + (i / segments) * (endAngle - startAngle);
         positions[i * 3] = center.x + Math.cos(theta) * currentRadius;
-        positions[i * 3 + 1] = center.y; // Keep Y constant
-        positions[i * 3 + 2] = (center.z || 0) + Math.sin(theta) * currentRadius;
+        positions[i * 3 + 2] = center.z + Math.sin(theta) * currentRadius;
       }
-
       geometry.attributes.position.needsUpdate = true;
     });
 
@@ -194,7 +142,7 @@ export class Geometry {
     for (const animation of this.animations) {
       if (animation.completed) continue;
 
-      const progress = Math.min(1, (this.elapsed - animation.startTime) / animation.duration);
+      const progress = Math.min(1, (this.elapsed - animation.startTime) / DRAW_SECONDS);
       animation.draw(progress);
       animation.completed = progress >= 1;
       changed = true;
@@ -237,21 +185,20 @@ export class Geometry {
     this.shapes.push(shape);
   }
 
-  private animate(opts: GeometryOptions, draw: (progress: number) => void): void {
-    this.animations.push({
-      startTime: this.elapsed,
-      duration: opts.animationDuration || 1,
-      completed: false,
-      draw
-    });
+  private animate(draw: (progress: number) => void): void {
+    this.animations.push({ startTime: this.elapsed, completed: false, draw });
   }
+}
 
-  private lineMaterial(opts: GeometryOptions, color: THREE.ColorRepresentation | undefined): THREE.LineBasicMaterial {
-    return new THREE.LineBasicMaterial({
-      color,
-      linewidth: opts.lineWidth,
-      opacity: opts.opacity,
-      transparent: opts.opacity !== undefined && opts.opacity < 1
-    });
-  }
+/** How high a shape lies: the figure over its construction. */
+function heightOf({ faint }: GeometryOptions): number {
+  return faint ? CONSTRUCTION_Y : FIGURE_Y;
+}
+
+/** Red pencil, faint for construction, dashed for a hidden edge. */
+function lineMaterial({ faint, dashed }: GeometryOptions): THREE.LineBasicMaterial {
+  const look = { color: PENCIL, transparent: faint === true, opacity: faint ? FAINT_OPACITY : 1 };
+  return dashed
+    ? new THREE.LineDashedMaterial({ ...look, dashSize: DASH, gapSize: GAP })
+    : new THREE.LineBasicMaterial(look);
 }

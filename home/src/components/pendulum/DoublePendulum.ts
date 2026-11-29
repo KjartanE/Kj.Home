@@ -127,7 +127,8 @@ export class DoublePendulum {
   private readonly hingeGeometry = new THREE.RingGeometry(HINGE_INNER_RADIUS, JOINT_RADIUS, 32);
   private readonly elbowMaterial = new THREE.MeshBasicMaterial();
   private readonly bobMaterial = new THREE.MeshBasicMaterial();
-  private readonly lineMaterial = new THREE.LineBasicMaterial({ color: 0x000000 });
+  /** The arms and the hinge, in the Paper's ink (see `setInk`). */
+  private readonly lineMaterial = new THREE.LineBasicMaterial();
   private readonly hinge = new THREE.LineLoop(this.hingeGeometry, this.lineMaterial);
   private readonly elbowJoint = new THREE.Mesh(this.jointGeometry, this.elbowMaterial);
   private readonly bobJoint = new THREE.Mesh(this.jointGeometry, this.bobMaterial);
@@ -166,6 +167,11 @@ export class DoublePendulum {
     this.elbowTrail.setColor(elbowColor);
     this.bobMaterial.color.set(bobColor);
     this.bobTrail.setColor(bobColor);
+  }
+
+  /** Draws the arms and the hinge in `ink`, the Paper's (any CSS colour). */
+  setInk(ink: string) {
+    this.lineMaterial.color.set(ink);
   }
 
   /** Sizes the arms, in pixels. The trails and the current pose scale with them. */

@@ -12,7 +12,7 @@ import { Stage } from "./Stage";
 export function Shell({ children }: { children: ReactNode }) {
   return (
     <ShellProvider>
-      <div className="grid h-dvh grid-rows-[auto_minmax(0,1fr)_auto] text-chrome wide:grid-cols-[17.5rem_minmax(0,1fr)] wide:grid-rows-[auto_minmax(0,1fr)]">
+      <div className="grid h-dvh grid-rows-[auto_minmax(0,1fr)_auto] text-chrome wide:grid-cols-[18rem_minmax(0,1fr)] wide:grid-rows-[auto_minmax(0,1fr)]">
         <RailTabs />
         <Stage>{children}</Stage>
         <RailDetails />

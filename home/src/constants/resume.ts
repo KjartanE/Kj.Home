@@ -3,10 +3,10 @@ import { IResume } from "@/types";
 export const resume: IResume = {
   personal: {
     name: "Kjartan Einarsson",
-    title: "Senior Full Stack Software Engineer",
+    title: "Senior Full Stack Software Developer",
     email: "kjartanreinarsson@gmail.com",
     description:
-      "I'm a senior full stack engineer and DevOps specialist shipping digital services for the BC Government and enterprise — Vue 3, React, TypeScript, Node.js, and Python on top of PostgreSQL, OpenShift, and CI/CD pipelines. After hours I make generative art, build hardware, and chase interesting math in the browser.",
+      "I'm a senior full stack developer and DevOps specialist shipping digital services for the BC Government and enterprise — Vue 3, React, TypeScript, Node.js, and Python on top of PostgreSQL, OpenShift, AWS, Azure and CI/CD pipelines. After hours I make generative art, build hardware, and chase interesting math in the browser.",
     location: "Victoria, BC, Canada",
     website: "https://www.forritun.dev",
     linkedin: "https://www.linkedin.com/in/kjartane",

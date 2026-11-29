@@ -12,6 +12,8 @@ export interface PendulumSettings {
   elbowColor: string;
   /** The bob and its trail, as `#rrggbb`. */
   bobColor: string;
+  /** On, the pendulum swings over the Paper's ruling; off, on the plain Paper. */
+  grid: boolean;
 }
 
 export const DEFAULTS: PendulumSettings = {
@@ -20,7 +22,8 @@ export const DEFAULTS: PendulumSettings = {
   trailLength: 1000,
   fadeTime: 11.5,
   elbowColor: "#ff6b6b",
-  bobColor: "#4ecdc4"
+  bobColor: "#4ecdc4",
+  grid: true
 };
 
 export const GRAVITY = { min: 100, max: 2000 };

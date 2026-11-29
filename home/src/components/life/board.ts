@@ -1,31 +1,48 @@
 import { observeSize } from "@/lib/observe-size";
+import type { Paper } from "@/lib/paper";
+import { heavyRuleNear } from "@/lib/ruling";
 import { Life, type Pattern, unpackKey } from "./engine";
 
-export const MIN_CELL_SIZE = 1; // px per cell
-export const MAX_CELL_SIZE = 60;
-export const DEFAULT_CELL_SIZE = 14;
+export { heavyRuleNear };
+
+/**
+ * The cell sizes the board zooms between, in CSS pixels: the Paper's light squares (8px) and heavy squares (24px),
+ * and halves of a light square down to a pixel. Each puts every cell edge on a rule, or every rule on a cell edge.
+ */
+export const CELL_SIZES: readonly number[] = [1, 2, 4, 8, 24];
+export const DEFAULT_CELL_SIZE = 8;
 
 const DRAG_THRESHOLD = 3; // px before a press becomes a drag
-const GRID_LINE_THRESHOLD = 7; // grid lines show from this cell size up
 const MAX_STEPS_PER_FRAME = 5;
 const WHEEL_IDLE_MS = 300;
+/** Wheel travel, in pixels, for each further zoom step once a turn of the wheel has begun. */
+const WHEEL_STEP = 100;
 const RANDOM_DENSITY = 0.3;
-/** A random fill covers the view, but reaches at most this many cells from its centre so stepping stays quick. */
-const RANDOM_REACH = 80;
+/**
+ * A random fill covers every cell in view, edge to edge, up to this many: enough for 8px cells on a 2560px screen.
+ * Zoomed out past it, the fill is a patch in the middle, so the first generations stay quick to step.
+ */
+const RANDOM_BUDGET = 60_000;
+/** How strong a stamp's preview is, in the board's ink. */
+const GHOST_ALPHA = 0.3;
+/** Half the length of each arm of the cross marking the board's origin. */
+const ORIGIN_ARM = 6;
 
-// The board's own look: a dark field with green cells.
-const COLOR_BG = "#0b0f0b";
-const COLOR_GRID = "#1f241f";
-const COLOR_GRID_MAJOR = "#2a332a";
-const COLOR_CELL = "#22c55e";
-const COLOR_GHOST = "rgba(34, 197, 94, 0.35)";
-const COLOR_ORIGIN = "#3a4a3a";
-
-/** The part of the endless board in view: the cell coordinates at its centre, and the pixels per cell. */
+/**
+ * The part of the endless board in view: the cell whose top-left corner is pinned to the heavy-rule crossing at the
+ * Stage's centre, and the pixels per cell, one of `CELL_SIZES`.
+ */
 export interface LifeView {
   x: number;
   y: number;
   cellSize: number;
+}
+
+/** The size in `CELL_SIZES` nearest to `size`, by ratio; the default for anything that isn't a size. */
+export function nearestCellSize(size: number): number {
+  if (!Number.isFinite(size) || size <= 0) return DEFAULT_CELL_SIZE;
+  const distance = (candidate: number) => Math.abs(Math.log(candidate / size));
+  return CELL_SIZES.reduce((best, candidate) => (distance(candidate) < distance(best) ? candidate : best));
 }
 
 export interface BoardOptions {
@@ -36,6 +53,8 @@ export interface BoardOptions {
   /** Generations per second while running. */
   speed: number;
   grid: boolean;
+  /** The Paper the board is drawn on: cells in its ink, and its plain paper with the grid off. */
+  paper: Paper;
   /** Read every frame: generations advance only while it returns true. */
   isRunning: () => boolean;
   /** The generation count and population, reported at most once a frame, after they change. */
@@ -48,6 +67,7 @@ export interface BoardOptions {
 export interface Board {
   setSpeed: (generationsPerSecond: number) => void;
   setGrid: (visible: boolean) => void;
+  setPaper: (paper: Paper) => void;
   /** The (already turned) pattern a click stamps, or null so a click toggles one cell. */
   setStamp: (pattern: Pattern | null) => void;
   step: () => void;
@@ -62,10 +82,9 @@ export interface Board {
 type DragMode = "none" | "pan" | "paint" | "erase";
 type Cell = { x: number; y: number };
 
-const round3 = (value: number) => Math.round(value * 1000) / 1000;
-
 /**
- * Conway's Game of Life on a 2D canvas: pan, zoom, draw and stamp patterns with the pointer.
+ * Conway's Game of Life on a 2D canvas: pan, zoom, draw and stamp patterns with the pointer. The board is pinned to
+ * the Paper's ruling, its cells inked on the squares, and pans and zooms in whole cells and sizes so it stays there.
  * Starts with a random fill of the view. Returns null if the canvas has no 2D context.
  */
 export function createBoard(options: BoardOptions): Board | null {
@@ -75,15 +94,24 @@ export function createBoard(options: BoardOptions): Board | null {
   const ctx: CanvasRenderingContext2D = context;
 
   const life = new Life();
-  const cam = { x: options.view.x, y: options.view.y, ppc: options.view.cellSize };
+  /** The cell pinned to the Paper's crossing, and the cell size: whole cells and a size the ruling divides. */
+  const cam = {
+    x: Math.round(options.view.x),
+    y: Math.round(options.view.y),
+    size: nearestCellSize(options.view.cellSize)
+  };
   let speed = options.speed;
   let grid = options.grid;
+  let paper = options.paper;
   let stamp: Pattern | null = null;
   /** The cell under the pointer, for the stamp's ghost preview. */
   let cursor: Cell | null = null;
   // Logical (CSS) size
   let cssW = 1;
   let cssH = 1;
+  let dpr = 1;
+  /** The canvas pixel of the heavy-rule crossing that the top-left corner of cell (cam.x, cam.y) is pinned to. */
+  let pin = { x: 0, y: 0 };
   /** Something on the board changed since it was last drawn. */
   let dirty = true;
   /** The cells changed since the stats were last reported. */
@@ -96,95 +124,77 @@ export function createBoard(options: BoardOptions): Board | null {
 
   /* ---------- Drawing ---------- */
 
+  /** Where the Paper's crossing nearest the canvas's centre is: fullscreen, the Stage is ruled from its centre. */
+  const findPin = () => {
+    if (document.fullscreenElement?.contains(canvas)) {
+      pin = { x: Math.floor(cssW / 2), y: Math.floor(cssH / 2) };
+      return;
+    }
+    const rect = canvas.getBoundingClientRect();
+    pin = { x: heavyRuleNear(rect.left, cssW), y: heavyRuleNear(rect.top, cssH) };
+  };
+
+  /** The canvas pixel of a cell's left (or top) edge: a rule of the Paper's. */
+  const left = (x: number) => pin.x + (x - cam.x) * cam.size;
+  const top = (y: number) => pin.y + (y - cam.y) * cam.size;
+
   const draw = () => {
     dirty = false;
+    findPin();
     const W = cssW;
     const H = cssH;
-    const ppc = cam.ppc;
-    const gridLines = grid && ppc >= GRID_LINE_THRESHOLD;
+    const size = cam.size;
 
-    // Background
-    ctx.fillStyle = COLOR_BG;
-    ctx.fillRect(0, 0, W, H);
-
-    // Visible grid range (with 1-cell padding)
-    const xMin = Math.floor(-W / 2 / ppc + cam.x) - 1;
-    const xMax = Math.ceil(W / 2 / ppc + cam.x) + 1;
-    const yMin = Math.floor(-H / 2 / ppc + cam.y) - 1;
-    const yMax = Math.ceil(H / 2 / ppc + cam.y) + 1;
-
-    // Grid lines
-    if (gridLines) {
-      ctx.lineWidth = 1;
-      ctx.strokeStyle = COLOR_GRID;
-      ctx.beginPath();
-      for (let x = xMin; x <= xMax; x++) {
-        if (x % 10 === 0) continue;
-        const sx = Math.round((x - cam.x) * ppc + W / 2) + 0.5;
-        ctx.moveTo(sx, 0);
-        ctx.lineTo(sx, H);
-      }
-      for (let y = yMin; y <= yMax; y++) {
-        if (y % 10 === 0) continue;
-        const sy = Math.round((y - cam.y) * ppc + H / 2) + 0.5;
-        ctx.moveTo(0, sy);
-        ctx.lineTo(W, sy);
-      }
-      ctx.stroke();
-
-      // Major lines every 10 cells
-      ctx.strokeStyle = COLOR_GRID_MAJOR;
-      ctx.beginPath();
-      for (let x = xMin; x <= xMax; x++) {
-        if (x % 10 !== 0) continue;
-        const sx = Math.round((x - cam.x) * ppc + W / 2) + 0.5;
-        ctx.moveTo(sx, 0);
-        ctx.lineTo(sx, H);
-      }
-      for (let y = yMin; y <= yMax; y++) {
-        if (y % 10 !== 0) continue;
-        const sy = Math.round((y - cam.y) * ppc + H / 2) + 0.5;
-        ctx.moveTo(0, sy);
-        ctx.lineTo(W, sy);
-      }
-      ctx.stroke();
+    // Clear, so the Paper's ruling shows, or the plain Paper. In device pixels, so no stale column survives rounding.
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (!grid) {
+      ctx.fillStyle = paper.paper;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
     }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    // Origin marker (tiny cross) when visible
-    const originSx = (0 - cam.x) * ppc + W / 2;
-    const originSy = (0 - cam.y) * ppc + H / 2;
-    if (originSx >= 0 && originSx <= W && originSy >= 0 && originSy <= H) {
-      ctx.strokeStyle = COLOR_ORIGIN;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(originSx - 6, originSy + 0.5);
-      ctx.lineTo(originSx + 6, originSy + 0.5);
-      ctx.moveTo(originSx + 0.5, originSy - 6);
-      ctx.lineTo(originSx + 0.5, originSy + 6);
-      ctx.stroke();
-    }
+    // Visible cells (with 1-cell padding)
+    const xMin = cam.x + Math.floor(-pin.x / size) - 1;
+    const xMax = cam.x + Math.ceil((W - pin.x) / size) + 1;
+    const yMin = cam.y + Math.floor(-pin.y / size) - 1;
+    const yMax = cam.y + Math.ceil((H - pin.y) / size) + 1;
+
+    // On the grid, a cell of a light square or more is inked inside its rules, which stay showing between cells.
+    const inset = grid && size >= 8 ? 1 : 0;
+    const side = size - inset;
 
     // Live cells
-    ctx.fillStyle = COLOR_CELL;
-    const size = Math.ceil(Math.max(1, ppc - (gridLines ? 1 : 0)));
+    ctx.fillStyle = paper.ink;
     for (const key of life.alive) {
       const [x, y] = unpackKey(key);
       if (x < xMin || x > xMax || y < yMin || y > yMax) continue;
-      const sx = (x - cam.x) * ppc + W / 2;
-      const sy = (y - cam.y) * ppc + H / 2;
-      ctx.fillRect(Math.floor(sx), Math.floor(sy), size, size);
+      ctx.fillRect(left(x) + inset, top(y) + inset, side, side);
     }
 
     // Ghost preview of the stamp
     if (stamp && cursor) {
-      ctx.fillStyle = COLOR_GHOST;
+      ctx.globalAlpha = GHOST_ALPHA;
       const ax = cursor.x - Math.floor(stamp.width / 2);
       const ay = cursor.y - Math.floor(stamp.height / 2);
       for (const [dx, dy] of stamp.cells) {
-        const sx = (ax + dx - cam.x) * ppc + W / 2;
-        const sy = (ay + dy - cam.y) * ppc + H / 2;
-        ctx.fillRect(Math.floor(sx), Math.floor(sy), size, size);
+        ctx.fillRect(left(ax + dx) + inset, top(ay + dy) + inset, side, side);
       }
+      ctx.globalAlpha = 1;
+    }
+
+    // The board's origin, the top-left corner of cell (0, 0): a small cross on the rules there, when in view.
+    const ox = left(0);
+    const oy = top(0);
+    if (ox >= -ORIGIN_ARM && ox <= W + ORIGIN_ARM && oy >= -ORIGIN_ARM && oy <= H + ORIGIN_ARM) {
+      ctx.strokeStyle = paper.ink;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(ox - ORIGIN_ARM, oy + 0.5);
+      ctx.lineTo(ox + ORIGIN_ARM + 1, oy + 0.5);
+      ctx.moveTo(ox + 0.5, oy - ORIGIN_ARM);
+      ctx.lineTo(ox + 0.5, oy + ORIGIN_ARM + 1);
+      ctx.stroke();
     }
   };
 
@@ -193,20 +203,34 @@ export function createBoard(options: BoardOptions): Board | null {
   const setSize = (width: number, height: number) => {
     cssW = width;
     cssH = height;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
     canvas.width = Math.round(width * dpr);
     canvas.height = Math.round(height * dpr);
+    // Whole pixels, its overhang clipped: stretched to a container's fraction of a pixel, cells would drift off the
+    // Paper's squares.
+    canvas.style.width = `${width}px`;
+    canvas.style.height = `${height}px`;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   };
 
   /* ---------- Board edits ---------- */
 
   const randomize = () => {
-    const halfW = Math.min(RANDOM_REACH, Math.ceil(cssW / 2 / cam.ppc));
-    const halfH = Math.min(RANDOM_REACH, Math.ceil(cssH / 2 / cam.ppc));
-    const cx = Math.floor(cam.x);
-    const cy = Math.floor(cam.y);
-    life.randomize(cx - halfW, cy - halfH, cx + halfW, cy + halfH, RANDOM_DENSITY);
+    // Every cell in view: from the one under the canvas's left (top) edge to the one under its right (bottom).
+    findPin();
+    let left = cam.x + Math.floor(-pin.x / cam.size);
+    let right = cam.x + Math.ceil((cssW - pin.x) / cam.size);
+    let top = cam.y + Math.floor(-pin.y / cam.size);
+    let bottom = cam.y + Math.ceil((cssH - pin.y) / cam.size);
+    const cells = (right - left) * (bottom - top);
+    if (cells > RANDOM_BUDGET) {
+      // Zoomed far out: a patch in the middle, the view's shape, as big as the budget allows.
+      const shrink = Math.sqrt(RANDOM_BUDGET / cells);
+      const halfW = Math.floor(((right - left) * shrink) / 2);
+      const halfH = Math.floor(((bottom - top) * shrink) / 2);
+      [left, right, top, bottom] = [cam.x - halfW, cam.x + halfW, cam.y - halfH, cam.y + halfH];
+    }
+    life.randomize(left, top, right, bottom, RANDOM_DENSITY);
     cellsChanged();
   };
 
@@ -240,7 +264,7 @@ export function createBoard(options: BoardOptions): Board | null {
     cellsChanged();
   };
 
-  const settleView = () => options.onViewSettle({ x: round3(cam.x), y: round3(cam.y), cellSize: round3(cam.ppc) });
+  const settleView = () => options.onViewSettle({ x: cam.x, y: cam.y, cellSize: cam.size });
 
   setSize(Math.max(1, container.clientWidth), Math.max(1, container.clientHeight));
   randomize();
@@ -260,7 +284,12 @@ export function createBoard(options: BoardOptions): Board | null {
   let lastY = 0;
   let dragMode: DragMode = "none";
   let lastPaintCell: Cell | null = null;
+  /** Where a pan began: the camera then, and the pointer. */
+  let panFrom: { x: number; y: number; px: number; py: number } | null = null;
   let wheelTimer = 0;
+  /** Wheel travel since the last zoom step, and when the wheel last turned. */
+  let wheelTravel = 0;
+  let lastWheel = Number.NEGATIVE_INFINITY;
 
   const toCanvas = (event: MouseEvent) => {
     const rect = canvas.getBoundingClientRect();
@@ -268,9 +297,14 @@ export function createBoard(options: BoardOptions): Board | null {
   };
 
   const cellAt = (sx: number, sy: number): Cell => ({
-    x: Math.floor((sx - cssW / 2) / cam.ppc + cam.x),
-    y: Math.floor((sy - cssH / 2) / cam.ppc + cam.y)
+    x: cam.x + Math.floor((sx - pin.x) / cam.size),
+    y: cam.y + Math.floor((sy - pin.y) / cam.size)
   });
+
+  const startPan = (px: number, py: number) => {
+    dragMode = "pan";
+    panFrom = { x: cam.x, y: cam.y, px, py };
+  };
 
   const onPointerDown = (event: PointerEvent) => {
     if (event.button !== 0 && event.button !== 2) return;
@@ -284,7 +318,8 @@ export function createBoard(options: BoardOptions): Board | null {
 
     // Right-click → immediately start panning (or erasing with shift)
     if (event.button === 2) {
-      dragMode = event.shiftKey ? "erase" : "pan";
+      if (event.shiftKey) dragMode = "erase";
+      else startPan(point.x, point.y);
       if (dragMode === "erase") {
         const cell = cellAt(point.x, point.y);
         life.set(cell.x, cell.y, false);
@@ -312,14 +347,19 @@ export function createBoard(options: BoardOptions): Board | null {
         lastPaintCell = start;
         cellsChanged();
       } else {
-        dragMode = "pan";
+        startPan(startX, startY);
       }
     }
 
-    if (dragMode === "pan") {
-      cam.x -= (point.x - lastX) / cam.ppc;
-      cam.y -= (point.y - lastY) / cam.ppc;
-      dirty = true;
+    if (dragMode === "pan" && panFrom) {
+      // A whole cell at a time, so the board stays on the Paper's squares.
+      const x = panFrom.x - Math.round((point.x - panFrom.px) / cam.size);
+      const y = panFrom.y - Math.round((point.y - panFrom.py) / cam.size);
+      if (x !== cam.x || y !== cam.y) {
+        cam.x = x;
+        cam.y = y;
+        dirty = true;
+      }
     } else if (dragMode === "paint" || dragMode === "erase") {
       const erase = dragMode === "erase";
       if (!lastPaintCell) {
@@ -350,6 +390,7 @@ export function createBoard(options: BoardOptions): Board | null {
 
     pressed = false;
     dragMode = "none";
+    panFrom = null;
     lastPaintCell = null;
     if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
   };
@@ -361,23 +402,36 @@ export function createBoard(options: BoardOptions): Board | null {
 
   const onContextMenu = (event: MouseEvent) => event.preventDefault();
 
+  /** One cell size up (1) or down (-1), keeping the board under (px, py) there, to the nearest whole cell. */
+  const zoomAt = (px: number, py: number, direction: 1 | -1) => {
+    const index = CELL_SIZES.indexOf(cam.size) + direction;
+    const size = CELL_SIZES[Math.min(CELL_SIZES.length - 1, Math.max(0, index))];
+    if (size === cam.size) return;
+    const boardX = cam.x + (px - pin.x) / cam.size;
+    const boardY = cam.y + (py - pin.y) / cam.size;
+    cam.size = size;
+    cam.x = Math.round(boardX - (px - pin.x) / size);
+    cam.y = Math.round(boardY - (py - pin.y) / size);
+    // A pan under way carries on from here.
+    if (panFrom) panFrom = { x: cam.x, y: cam.y, px: lastX, py: lastY };
+    dirty = true;
+    options.onZoom(size);
+  };
+
   const onWheel = (event: WheelEvent) => {
     event.preventDefault();
     const { x: mx, y: my } = toCanvas(event);
+    const unit =
+      event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 40 : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? cssH : 1;
+    const delta = event.deltaY * unit;
 
-    // Grid point under cursor before zoom
-    const gxBefore = (mx - cssW / 2) / cam.ppc + cam.x;
-    const gyBefore = (my - cssH / 2) / cam.ppc + cam.y;
-
-    const factor = Math.exp(-event.deltaY * 0.0015);
-    const ppc = Math.min(MAX_CELL_SIZE, Math.max(MIN_CELL_SIZE, cam.ppc * factor));
-
-    // Keep cursor's grid point fixed after zoom
-    cam.x = gxBefore - (mx - cssW / 2) / ppc;
-    cam.y = gyBefore - (my - cssH / 2) / ppc;
-    cam.ppc = ppc;
-    dirty = true;
-    options.onZoom(ppc);
+    // A turn of the wheel zooms one size on its first notch, then another for each WHEEL_STEP it travels.
+    wheelTravel = event.timeStamp - lastWheel > WHEEL_IDLE_MS ? Math.sign(delta) * WHEEL_STEP : wheelTravel + delta;
+    lastWheel = event.timeStamp;
+    while (Math.abs(wheelTravel) >= WHEEL_STEP) {
+      zoomAt(mx, my, wheelTravel < 0 ? 1 : -1);
+      wheelTravel -= Math.sign(wheelTravel) * WHEEL_STEP;
+    }
 
     window.clearTimeout(wheelTimer);
     wheelTimer = window.setTimeout(settleView, WHEEL_IDLE_MS);
@@ -432,6 +486,10 @@ export function createBoard(options: BoardOptions): Board | null {
       grid = visible;
       dirty = true;
     },
+    setPaper: (next) => {
+      paper = next;
+      dirty = true;
+    },
     setStamp: (pattern) => {
       stamp = pattern;
       dirty = true;
@@ -448,9 +506,9 @@ export function createBoard(options: BoardOptions): Board | null {
     recenter: () => {
       cam.x = 0;
       cam.y = 0;
-      cam.ppc = DEFAULT_CELL_SIZE;
+      cam.size = DEFAULT_CELL_SIZE;
       dirty = true;
-      options.onZoom(cam.ppc);
+      options.onZoom(cam.size);
       settleView();
     },
     dispose: () => {

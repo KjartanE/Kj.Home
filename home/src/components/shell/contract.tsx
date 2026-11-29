@@ -14,25 +14,28 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { usePathname } from "next/navigation";
-import { ALL_TABS, getSketch, type SketchSlug } from "@/constants/sketches";
+import { ALL_TABS, isStill, savedStateKeyOf, sheetAt, type Sheet } from "@/constants/sheets";
+import { currentPaper, LIGHT_PAPER, subscribePaper, swapPaper, swapsPaper, type Paper } from "@/lib/paper";
 import { browserStorage, savedState } from "@/lib/saved-state";
 import { rememberTab } from "@/lib/start-tab";
 
 /**
- * The Sketch contract: everything a Sketch may use from the Chrome (playback, the Stage, the Rail's
- * Controls slot and status line, keys, failures), and the ShellProvider behind it.
+ * The Sketch contract: everything a Sketch may use from the Chrome (playback, the Stage, the Paper's
+ * colours, the Rail's Controls slot and status line, keys, failures), and the ShellProvider behind it.
  */
 
 interface Playback {
-  /** The open Sketch's slug, or null on About and unknown addresses. */
-  slug: SketchSlug | null;
+  /** What's on the Stage: a Sketch, a Genuary year's cover or a Day; null on About and unknown addresses. */
+  sheet: Sheet | null;
+  /** Nothing on the open sheet moves on its own: the Rail offers no pause, and the Status line reads `still`. */
+  still: boolean;
   paused: boolean;
   /** True while the Sketch is paused only because the visitor's system asks for reduced motion. */
   pausedForReducedMotion: boolean;
   setPaused: (paused: boolean) => void;
   /** Changes on every reset; the Sketch is keyed by it, so a reset is a fresh mount. */
   resetKey: number;
-  /** Forgets the open Sketch's saved state and starts it again from its defaults. */
+  /** Forgets the open sheet's saved state and starts it again from its defaults. */
   reset: () => void;
 }
 
@@ -46,6 +49,8 @@ interface SlotSetters {
   setStage: (element: HTMLDivElement | null) => void;
   setControls: (element: HTMLDivElement | null) => void;
   setStatus: (element: HTMLDivElement | null) => void;
+  /** Overrides whether the open sheet is still, or hands it back to the sheet with null (see `useSheetStill`). */
+  setStill: (still: boolean | null) => void;
 }
 
 const PlaybackContext = createContext<Playback | null>(null);
@@ -71,43 +76,50 @@ function usePrefersReducedMotion(): boolean {
 export function ShellProvider({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const tab = pathname.slice(1);
-  const slug = getSketch(tab)?.slug ?? null;
+  const sheet = useMemo(() => sheetAt(tab), [tab]);
   const reducedMotion = usePrefersReducedMotion();
 
   // Pause is never remembered: every time a tab opens, and on reset, the Sketch starts from the
-  // visitor's motion preference. Cleared while rendering, so the new Sketch never sees an old choice.
+  // visitor's motion preference, playing unless they ask for less motion. Cleared while rendering, so
+  // the new Sketch never sees an old choice.
   const [pauseChoice, setPauseChoice] = useState<boolean | null>(null);
+  // A sheet's own say on whether it is still, while it shows something that doesn't move (a Day's picture).
+  const [stillChoice, setStillChoice] = useState<boolean | null>(null);
   const [openPath, setOpenPath] = useState(pathname);
   if (openPath !== pathname) {
     setOpenPath(pathname);
     setPauseChoice(null);
+    setStillChoice(null);
   }
   const paused = pauseChoice ?? reducedMotion;
+  const still = stillChoice ?? (sheet ? isStill(sheet) : false);
   const [resetKey, setResetKey] = useState(0);
 
   const reset = useCallback(() => {
-    if (slug) savedState.clear(slug);
+    const key = sheet && savedStateKeyOf(sheet);
+    if (key) savedState.clear(key);
     setPauseChoice(null);
-    setResetKey((key) => key + 1);
-  }, [slug]);
+    setResetKey((count) => count + 1);
+  }, [sheet]);
 
   const playback = useMemo<Playback>(
     () => ({
-      slug,
+      sheet,
+      still,
       paused,
       pausedForReducedMotion: paused && pauseChoice === null,
       setPaused: setPauseChoice,
       resetKey,
       reset
     }),
-    [slug, paused, pauseChoice, resetKey, reset]
+    [sheet, still, paused, pauseChoice, resetKey, reset]
   );
 
   const [stage, setStage] = useState<HTMLDivElement | null>(null);
   const [controls, setControls] = useState<HTMLDivElement | null>(null);
   const [status, setStatus] = useState<HTMLDivElement | null>(null);
   const slots = useMemo(() => ({ stage, controls, status }), [stage, controls, status]);
-  const setters = useMemo(() => ({ setStage, setControls, setStatus }), []);
+  const setters = useMemo(() => ({ setStage, setControls, setStatus, setStill: setStillChoice }), []);
 
   useEffect(() => {
     if (ALL_TABS.includes(tab)) rememberTab(browserStorage, tab);
@@ -117,6 +129,18 @@ export function ShellProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     stage?.focus({ preventScroll: true });
   }, [pathname, stage]);
+
+  // ` swaps the Paper, to check the other one without changing the system's setting. It is the Chrome's key, not a
+  // Sketch's, so it listens on the whole page rather than the Stage; there is nothing on screen for it.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!swapsPaper(event)) return;
+      event.preventDefault();
+      swapPaper();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   return (
     <SlotSettersContext.Provider value={setters}>
@@ -135,6 +159,30 @@ export function usePlayback(): Playback {
 
 export function useSlots(): Slots {
   return useContext(SlotsContext);
+}
+
+/**
+ * For a host, or a Sketch with a mode where nothing moves: marks the open sheet still while `still` is true, whatever
+ * the sheet says of itself, such as a Day that moves while it shows one of its pictures, or Penrose on its infinite
+ * plane; null hands it back to the sheet. Undone on unmount.
+ */
+export function useSheetStill(still: boolean | null): void {
+  const { setStill } = useSlotSetters();
+  useEffect(() => {
+    setStill(still);
+    return () => setStill(null);
+  }, [setStill, still]);
+}
+
+/**
+ * For a host, not a Sketch: sends the Controls of everything inside to `element` instead of straight to the Rail. A
+ * Day's sheet renders `element` among its own Controls and its port inside this, so the port's `SketchControls` land
+ * there, in that order however late the port loads.
+ */
+export function ControlsSlot({ element, children }: { element: HTMLDivElement | null; children: ReactNode }) {
+  const slots = useSlots();
+  const redirected = useMemo(() => ({ ...slots, controls: element }), [slots, element]);
+  return <SlotsContext.Provider value={redirected}>{children}</SlotsContext.Provider>;
 }
 
 export function useSlotSetters(): SlotSetters {
@@ -166,6 +214,15 @@ export function useStage(): HTMLDivElement | null {
 }
 
 /**
+ * The Paper the Sketch is drawn on: its paper and ink colours, and whether it is the dark one. Draw in these
+ * wherever the Sketch would otherwise paint white or black. It changes when the visitor's system switches
+ * between light and dark: redraw in the new colours without starting the Sketch over.
+ */
+export function usePaper(): Paper {
+  return useSyncExternalStore(subscribePaper, currentPaper, () => LIGHT_PAPER);
+}
+
+/**
  * Keyboard shortcuts for the open Sketch. They fire only while focus is inside the Stage,
  * so keys pressed in the Rail never reach the Sketch. Never listen on window or document.
  * Keys held with Ctrl, Cmd or Alt never reach the handler: those stay the browser's (reload, back, zoom).
@@ -187,7 +244,7 @@ export function useStageKeydown(onKeydown: (event: KeyboardEvent) => void): void
   }, [stage]);
 }
 
-/** Renders the Sketch's Controls into the Rail, below its Caption. */
+/** Renders the Sketch's Controls into the Rail, below its Caption, or where its host's `ControlsSlot` puts them. */
 export function SketchControls({ children }: { children: ReactNode }) {
   const { controls } = useSlots();
   return controls ? createPortal(children, controls) : null;

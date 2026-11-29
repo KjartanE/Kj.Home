@@ -1,4 +1,6 @@
+import * as THREE from "three";
 import { observeSize } from "@/lib/observe-size";
+import type { Paper } from "@/lib/paper";
 import { Scene } from "@/lib/three/scene";
 import { PolarGrid } from "./PolarGrid";
 import { SceneSteps } from "./SceneSteps";
@@ -13,6 +15,10 @@ const SWIPE_DISTANCE = 50;
 const SWIPE_SPEED = 0.3;
 
 interface ConstructionOptions {
+  /** On, the construction is drawn over the Paper's ruling; off, on the plain Paper. */
+  grid: boolean;
+  /** The Paper it is drawn on: the polar grid in its ink, and its plain paper with the grid off. */
+  paper: Paper;
   /** Read every frame: while it returns true, nothing draws itself in. */
   isPaused: () => boolean;
   /** A sideways swipe on the canvas: 1 for the next step (swiped left), -1 for the previous one. */
@@ -20,8 +26,8 @@ interface ConstructionOptions {
 }
 
 /**
- * The Geometry Sketch's drawing: a polar grid seen from above, with the figures of one step at a time
- * drawn in over it. Lives in `container` until `dispose`.
+ * The Geometry Sketch's drawing: a polar grid in faint ink seen from above, with the figures of one step at a
+ * time drawn in over it, on the Paper. Lives in `container` until `dispose`.
  */
 export class Construction {
   private readonly scene: Scene;
@@ -29,6 +35,8 @@ export class Construction {
   private readonly steps: SceneSteps;
   private readonly isPaused: () => boolean;
   private readonly cleanups: (() => void)[] = [];
+  private gridVisible: boolean;
+  private paper: Paper;
   private frame = 0;
   private lastTime: number | null = null;
   private sized = false;
@@ -36,9 +44,13 @@ export class Construction {
   private disposed = false;
 
   /** Throws when the browser can't create a WebGL context. */
-  constructor(container: HTMLElement, { isPaused, onSwipe }: ConstructionOptions) {
+  constructor(container: HTMLElement, { grid, paper, isPaused, onSwipe }: ConstructionOptions) {
     this.isPaused = isPaused;
-    this.scene = new Scene(container, { viewSize: VIEW_SIZE });
+    this.gridVisible = grid;
+    this.paper = paper;
+    // A clear canvas, so the Paper's ruling shows through wherever nothing is drawn.
+    this.scene = new Scene(container, { viewSize: VIEW_SIZE, background: null });
+    this.paint();
 
     // Look straight down at the X-Z plane, with -z up the screen
     const camera = this.scene.camera;
@@ -46,7 +58,7 @@ export class Construction {
     camera.up.set(0, 0, -1);
     camera.lookAt(0, 0, 0);
 
-    this.grid = new PolarGrid(this.scene.scene, 10, 4, 6, 1);
+    this.grid = new PolarGrid(this.scene.scene, paper.ink, 10, 4, 6, 1);
     this.steps = new SceneSteps(this.scene.scene, GeometrySteps);
 
     this.cleanups.push(
@@ -62,11 +74,34 @@ export class Construction {
     this.frame = requestAnimationFrame(this.tick);
   }
 
-  /** Shows step `index`. Its figures draw themselves in, or appear whole while paused. */
+  /**
+   * Shows step `index`. The first step shown is already drawn, so the Sketch opens still; after that, a step's
+   * figures draw themselves in, or appear whole while paused.
+   */
   show(index: number): void {
-    if (index === this.steps.getCurrentStepIndex()) return;
+    const current = this.steps.getCurrentStepIndex();
+    if (index === current) return;
     const geometry = this.steps.goToStep(index);
-    if (geometry && this.isPaused()) geometry.finish();
+    if (geometry && (current === -1 || this.isPaused())) geometry.finish();
+    this.needsRender = true;
+  }
+
+  /** Shows the Paper's ruling behind the construction, or the plain Paper. */
+  setGrid(visible: boolean): void {
+    this.gridVisible = visible;
+    this.paint();
+  }
+
+  /** Redraws everything on `paper`: the polar grid in its ink. The red pencil reads on either Paper. */
+  setPaper(paper: Paper): void {
+    this.paper = paper;
+    this.grid.setInk(paper.ink);
+    this.paint();
+  }
+
+  /** Off the grid, the plain Paper covers the ruling. */
+  private paint(): void {
+    this.scene.scene.background = this.gridVisible ? null : new THREE.Color(this.paper.paper);
     this.needsRender = true;
   }
 

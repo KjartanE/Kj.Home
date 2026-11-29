@@ -1,12 +1,7 @@
-import type { Arm, SpirographParams } from "./types";
+import { getActiveArms } from "./harmonics";
+import type { Pattern } from "./types";
 
 export const TAU = Math.PI * 2;
-
-export interface Point {
-  x: number;
-  y: number;
-  t: number;
-}
 
 export function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
@@ -31,41 +26,56 @@ export function lerpColor(c1: string, c2: string, t: number): string {
   return `rgb(${Math.round(lerp(r1, r2, t))}, ${Math.round(lerp(g1, g2, t))}, ${Math.round(lerp(b1, b2, t))})`;
 }
 
-export function getActiveArms(p: SpirographParams): Arm[] {
-  const arms: Arm[] = [
-    { radius: p.arm1Radius, speed: p.arm1Speed, phase: p.arm1Phase },
-    { radius: p.arm2Radius, speed: p.arm2Speed, phase: p.arm2Phase }
-  ];
-  if (p.arm3Enabled) arms.push({ radius: p.arm3Radius, speed: p.arm3Speed, phase: p.arm3Phase });
-  if (p.arm4Enabled) arms.push({ radius: p.arm4Radius, speed: p.arm4Speed, phase: p.arm4Phase });
-  return arms;
+/** Drift added on top of the pattern's own, as the motion sweeps it: degrees, units and a share a rotation. */
+export interface ExtraDrift {
+  phase: number;
+  offset: number;
+  scale: number;
 }
 
-export function calculatePoints(
-  p: SpirographParams,
-  animatedPhase = 0,
-  animatedOffset = 0,
-  animatedScale = 0
-): Point[] {
-  const totalRotations = p.rotations;
-  const pointsPerRotation = 1000;
-  const totalPoints = Math.max(1, Math.round(totalRotations * pointsPerRotation));
+const NO_EXTRA: ExtraDrift = { phase: 0, offset: 0, scale: 0 };
 
-  const usePhaseOffset = p.phaseOffset + animatedPhase;
-  const useRadialOffset = p.radialOffset + animatedOffset;
-  const useScaleOffset = p.scaleOffset + animatedScale;
-
+/**
+ * How far the pen travels in a rotation, in lengths of all the arms together: 2π · Σ r·|s| / Σ r. Sampling in
+ * proportion to it keeps segments the same length on screen however fast the arms turn.
+ */
+export function travelPerRotation(p: Pattern): number {
   const arms = getActiveArms(p);
-  const pts: Point[] = new Array(totalPoints + 1);
+  const reach = arms.reduce((sum, arm) => sum + arm.radius, 0);
+  if (reach <= 0) return 0;
+  return (TAU * arms.reduce((sum, arm) => sum + arm.radius * Math.abs(arm.speed), 0)) / reach;
+}
 
-  for (let i = 0; i <= totalPoints; i++) {
-    const t = i / totalPoints;
-    const angle = t * totalRotations * TAU;
-    const rotationNumber = t * totalRotations;
+/** Points a rotation for segments about 1.5px long when the arms' reach is 400px on screen, the Stage's usual size. */
+const POINTS_PER_TRAVEL = 400 / 1.5;
 
-    const radialDrift = useRadialOffset * rotationNumber;
-    const phaseDrift = ((usePhaseOffset * Math.PI) / 180) * rotationNumber;
-    const scaleDrift = 1 + useScaleOffset * rotationNumber;
+/**
+ * Points a rotation to sample `rotations` rotations at: enough for smooth curves on screen, at least 720, but no
+ * more than `budget` points in all.
+ */
+export function screenDensity(p: Pattern, rotations: number, budget: number): number {
+  const wanted = Math.max(720, Math.ceil(travelPerRotation(p) * POINTS_PER_TRAVEL));
+  return Math.max(16, Math.min(wanted, Math.floor(budget / Math.max(rotations, 1e-9))));
+}
+
+/**
+ * The curve as x, y pairs, [x0, y0, x1, y1, …], from the start through `rotations` rotations at `perRotation`
+ * points a rotation (the last point lands exactly on the end).
+ */
+export function sampleCurve(p: Pattern, rotations: number, perRotation: number, extra = NO_EXTRA): Float64Array {
+  const steps = Math.max(1, Math.round(rotations * perRotation));
+  const xy = new Float64Array((steps + 1) * 2);
+
+  const phasePerRotation = ((p.phaseOffset + extra.phase) * Math.PI) / 180;
+  const radialPerRotation = p.radialOffset + extra.offset;
+  const scalePerRotation = p.scaleOffset + extra.scale;
+  const arms = getActiveArms(p);
+
+  for (let i = 0; i <= steps; i++) {
+    const rotation = (i / steps) * rotations;
+    const angle = rotation * TAU;
+    const phaseDrift = phasePerRotation * rotation;
+    const scaleDrift = 1 + scalePerRotation * rotation;
 
     let x = 0;
     let y = 0;
@@ -77,13 +87,18 @@ export function calculatePoints(
       y += armRadius * Math.sin(armAngle);
     }
 
-    const currentAngle = Math.atan2(y, x);
-    x += radialDrift * Math.cos(currentAngle);
-    y += radialDrift * Math.sin(currentAngle);
+    // The radial drift pushes the pen out along its own direction from the centre.
+    const radialDrift = radialPerRotation * rotation;
+    if (radialDrift !== 0) {
+      const direction = Math.atan2(y, x);
+      x += radialDrift * Math.cos(direction);
+      y += radialDrift * Math.sin(direction);
+    }
 
-    pts[i] = { x, y, t };
+    xy[i * 2] = x;
+    xy[i * 2 + 1] = y;
   }
-  return pts;
+  return xy;
 }
 
 export interface BBox {
@@ -93,18 +108,25 @@ export interface BBox {
   maxY: number;
 }
 
-export function computeBBox(pts: Point[]): BBox {
+export function computeBBox(xy: Float64Array): BBox {
   let minX = Infinity;
   let maxX = -Infinity;
   let minY = Infinity;
   let maxY = -Infinity;
-  for (let i = 0; i < pts.length; i++) {
-    const p = pts[i];
-    if (p.x < minX) minX = p.x;
-    if (p.x > maxX) maxX = p.x;
-    if (p.y < minY) minY = p.y;
-    if (p.y > maxY) maxY = p.y;
+  for (let i = 0; i < xy.length; i += 2) {
+    const x = xy[i];
+    const y = xy[i + 1];
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
   }
   if (!isFinite(minX)) return { minX: -1, maxX: 1, minY: -1, maxY: 1 };
   return { minX, maxX, minY, maxY };
+}
+
+/** The scale that fits the curve, centred on the arms' hub, into a square `size` across, `margin` in from each side. */
+export function fitScale(bbox: BBox, size: number, margin: number): number {
+  const half = Math.max(Math.abs(bbox.minX), Math.abs(bbox.maxX), Math.abs(bbox.minY), Math.abs(bbox.maxY), 1e-9);
+  return Math.max(0, size / 2 - margin) / half;
 }

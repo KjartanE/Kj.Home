@@ -5,6 +5,7 @@ import {
   NO_WEBGL,
   SketchControls,
   SketchStatus,
+  usePaper,
   usePausedRef,
   usePlayback,
   useSketchFailure,
@@ -24,6 +25,8 @@ interface SolarSettings {
   /** Simulated days per second. */
   speed: number;
   orbits: boolean;
+  /** On, the scene is drawn over the Paper's ruling; off, on the plain Paper. */
+  grid: boolean;
   /** The date the clock last started from, in ms since 1970 (UTC); null starts it at the current time. */
   date: number | null;
   /** The body the camera follows; null follows nothing. */
@@ -34,6 +37,7 @@ interface SolarSettings {
 const DEFAULTS: SolarSettings = {
   speed: 5,
   orbits: true,
+  grid: true,
   date: null,
   following: null,
   camera: { position: { x: 0, y: 28, z: 52 }, target: { x: 0, y: 0, z: 0 } }
@@ -82,10 +86,10 @@ function formatDay(ms: number): string {
   return `${pad(date.getUTCFullYear(), 4)}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}`;
 }
 
-/** `2026-11-22 18:04 utc` */
-function formatMinute(ms: number): string {
+/** `18:04 utc` */
+function formatTime(ms: number): string {
   const date = new Date(ms);
-  return `${formatDay(ms)} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())} utc`;
+  return `${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())} utc`;
 }
 
 /** `yyyy-mm-dd` as midnight UTC, or null when it isn't a real day in range. */
@@ -119,6 +123,7 @@ function savedCamera(camera: CameraView): CameraView {
 export default function SolarSketch() {
   const [settings, setSettings] = useSavedState("solar", DEFAULTS, 1);
   const { paused, setPaused } = usePlayback();
+  const paper = usePaper();
   const pausedRef = usePausedRef();
   const containerRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<SolarScene | null>(null);
@@ -130,12 +135,14 @@ export default function SolarSketch() {
     camera: savedCamera(settings.camera),
     speed: SPEEDS[speedStep(settings.speed)].days,
     orbits: settings.orbits,
+    grid: settings.grid,
+    paper,
     following: savedFollowing(settings.following)
   }));
-  /** The date the clock last started from. */
-  const [epochMs, setEpochMs] = useState(start.ms);
-  const [clock, setClock] = useState(() => formatMinute(start.ms));
-  const [dateDraft, setDateDraft] = useState<string | null>(null);
+  /** The simulated time, as the scene last reported it. */
+  const [clockMs, setClockMs] = useState(start.ms);
+  /** A day being typed into `go to`; empty while nothing is. */
+  const [dateDraft, setDateDraft] = useState("");
   const [hovered, setHovered] = useState<string | null>(null);
   const [failure, fail] = useSketchFailure();
 
@@ -156,11 +163,13 @@ export default function SolarSketch() {
         view: start.camera,
         speed: start.speed,
         orbitsVisible: start.orbits,
+        grid: start.grid,
+        paper: start.paper,
         following: start.following,
         isPaused: () => pausedRef.current,
         onHover: setHovered,
         onSelect: (body) => setSettings((saved) => ({ ...saved, following: body })),
-        onTime: (ms) => setClock(formatMinute(ms)),
+        onTime: setClockMs,
         onViewSettle: (camera) => setSettings((saved) => ({ ...saved, camera }))
       });
     } catch {
@@ -184,6 +193,14 @@ export default function SolarSketch() {
   }, [settings.orbits]);
 
   useEffect(() => {
+    sceneRef.current?.setGrid(settings.grid);
+  }, [settings.grid]);
+
+  useEffect(() => {
+    sceneRef.current?.setPaper(paper);
+  }, [paper]);
+
+  useEffect(() => {
     sceneRef.current?.follow(following);
   }, [following]);
 
@@ -192,21 +209,20 @@ export default function SolarSketch() {
   /** Starts the clock again at `ms`; `saved` is what the visitor's next visit starts from. */
   const restartAt = (ms: number, saved: number | null) => {
     sceneRef.current?.setTime(ms);
-    setEpochMs(ms);
-    setClock(formatMinute(ms));
-    setDateDraft(null);
+    setClockMs(ms);
+    setDateDraft("");
     setSettings((current) => ({ ...current, date: saved }));
   };
 
   const shiftDays = (days: number) => {
-    const ms = (sceneRef.current?.time() ?? epochMs) + days * DAY_MS;
+    const ms = (sceneRef.current?.time() ?? clockMs) + days * DAY_MS;
     restartAt(ms, ms);
   };
 
   const commitDateDraft = () => {
-    if (dateDraft === null) return;
+    if (!dateDraft) return;
     const ms = parseDay(dateDraft);
-    if (ms === null) setDateDraft(null);
+    if (ms === null) setDateDraft("");
     else restartAt(ms, ms);
   };
 
@@ -216,6 +232,10 @@ export default function SolarSketch() {
       if (!event.repeat) setPaused(!paused);
     } else if (event.key === "Escape" && following) {
       follow(null);
+    } else if (event.key === "p") {
+      sceneRef.current?.view("plane");
+    } else if (event.key === "t") {
+      sceneRef.current?.view("tilt");
     }
   });
 
@@ -229,11 +249,13 @@ export default function SolarSketch() {
       ) : (
         <SketchControls>
           <ControlGroup>
-            <Readout label="date">{clock}</Readout>
-            <Field label="set date" htmlFor={dateFieldId}>
+            <Readout label="date">{formatDay(clockMs)}</Readout>
+            <Readout label="time">{formatTime(clockMs)}</Readout>
+            {/* Empty until typed in, so the only date on show is the clock's. */}
+            <Field label="go to" htmlFor={dateFieldId}>
               <Input
                 id={dateFieldId}
-                value={dateDraft ?? formatDay(epochMs)}
+                value={dateDraft}
                 placeholder="yyyy-mm-dd"
                 autoComplete="off"
                 spellCheck={false}
@@ -241,7 +263,7 @@ export default function SolarSketch() {
                 onBlur={commitDateDraft}
                 onKeyDown={(event) => {
                   if (event.key === "Enter") commitDateDraft();
-                  else if (event.key === "Escape") setDateDraft(null);
+                  else if (event.key === "Escape") setDateDraft("");
                 }}
               />
             </Field>
@@ -260,15 +282,26 @@ export default function SolarSketch() {
               format={(index) => SPEEDS[index].label}
               onChange={(index) => setSettings((saved) => ({ ...saved, speed: SPEEDS[index].days }))}
             />
-            <Switch
-              checked={settings.orbits}
-              onCheckedChange={(orbits) => setSettings((saved) => ({ ...saved, orbits }))}>
-              orbits
-            </Switch>
+            <div>
+              <Switch
+                checked={settings.orbits}
+                onCheckedChange={(orbits) => setSettings((saved) => ({ ...saved, orbits }))}>
+                orbits
+              </Switch>
+            </div>
+            <div>
+              <Switch checked={settings.grid} onCheckedChange={(grid) => setSettings((saved) => ({ ...saved, grid }))}>
+                grid
+              </Switch>
+            </div>
+            <Actions>
+              <Action onClick={() => sceneRef.current?.view("plane")}>plane</Action>
+              <Action onClick={() => sceneRef.current?.view("tilt")}>tilt</Action>
+            </Actions>
           </ControlGroup>
           <ControlGroup>
             <Hint>drag to orbit · right-drag to pan · scroll to zoom · click a body to follow it</Hint>
-            <Hint>keys: space pause · esc unfollow</Hint>
+            <Hint>keys: space play/pause · esc unfollow · p plane · t tilt</Hint>
           </ControlGroup>
           {shown && (
             <BodyFacts

@@ -1,16 +1,40 @@
 @import "tailwindcss";
 
 /*
- * kj.home is a kraft-paper scratchpad: Paper and ink only, one monospace font, nothing that moves.
+ * kj.home is a drawing sheet: white Paper ruled like graph paper, ink, one monospace font, nothing that moves. On the
+ * dark Paper it is dark grey and the ink white.
  * Sketches draw whatever they like inside the Stage; these rules are for the Chrome around them.
  */
 
+/*
+ * The dark Paper shows while the visitor's system asks for a dark appearance. The ` key overrides that for the rest of
+ * the visit by marking <html>: data-paper="dark" shows the dark Paper and data-paper="light" the light one, whatever
+ * the system says. Chrome colours still come only from the tokens; this variant switches them.
+ */
+@custom-variant paper-dark {
+  &:where([data-paper="dark"], [data-paper="dark"] *) {
+    @slot;
+  }
+  @media (prefers-color-scheme: dark) {
+    &:not(:where([data-paper="light"], [data-paper="light"] *)) {
+      @slot;
+    }
+  }
+}
+
 @theme {
-  /* No palette beyond Paper and ink: stray utilities like bg-blue-500 generate nothing. */
+  /*
+   * No palette beyond Paper, its ruling and ink: stray utilities like bg-blue-500 generate nothing. These are the
+   * light Paper's; the dark Paper's are under the paper-dark variant below. `src/lib/paper.ts` keeps both Papers'
+   * paper and ink for the Sketches.
+   */
   --color-*: initial;
-  --color-paper: #d8c3a0;
-  --color-ink: #1a1a1a;
-  --color-ink-soft: #4a3f30; /* 6:1 on Paper */
+  --color-paper: #ffffff;
+  --color-ink: #141414;
+  --color-ink-soft: #5c5c5c; /* 6.7:1 on Paper */
+  --color-rule: #efefef;
+  --color-rule-major: #f3d8c9;
+  --color-rule-bold: #ebbfa6;
   --color-transparent: transparent;
 
   --shadow-*: initial;
@@ -22,8 +46,18 @@
   /* The Rail sits beside the Stage from here up; below it, Tabs run across the top. */
   --breakpoint-wide: 56.25rem;
 
-  --text-chrome: 0.8125rem;
-  --text-chrome--line-height: 1.6;
+  /*
+   * Chrome text is lettered onto the Paper's ruling. IBM Plex Mono is 0.6em wide, so at 13⅓px every character
+   * fills one 8px square, and each 24px line is one lane between two heavy rules: its baseline falls 17px down,
+   * on the foot of the lane's second light rule. Every row of the Rail is a whole number of lanes.
+   */
+  --text-chrome: 0.8333333rem;
+  --text-chrome--line-height: 1.5rem;
+
+  /* The title block's labels: small capitals spaced out to the same 8px per character. */
+  --text-label: 0.6666667rem;
+  --text-label--line-height: 1rem;
+  --text-label--letter-spacing: 0.1rem;
 }
 
 @theme inline {
@@ -34,6 +68,45 @@
 @layer base {
   :root {
     color-scheme: light;
+
+    /*
+     * The Paper's ruling: 1px lines every 8px and a heavier warm line every 24px (every third), measured
+     * from the top-left corner. The heavy rules are as far apart as a line of Chrome text, so every line
+     * of the Rail sits in its own lane. Only the Paper is ruled; Sketches paint over it.
+     */
+    --paper-ruling:
+      linear-gradient(to right, var(--color-rule-major) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--color-rule-major) 1px, transparent 1px),
+      linear-gradient(to right, var(--color-rule) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--color-rule) 1px, transparent 1px);
+    --paper-ruling-size: 24px 24px, 24px 24px, 8px 8px, 8px 8px;
+
+    /*
+     * An open sheet's bold rules, over the Paper wherever the sheet leaves it bare: a darker warm line every 120px
+     * (every fifth heavy rule), measured from the Stage's centre, so a bold vertical and a bold horizontal cross
+     * where the sheet is centred.
+     */
+    --stage-ruling:
+      linear-gradient(to right, var(--color-rule-bold) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--color-rule-bold) 1px, transparent 1px);
+    --stage-ruling-size: 120px 120px, 120px 120px;
+  }
+
+  /*
+   * The dark Paper: dark grey, ruled in lighter lines, with white ink. Each rule stands as far from the Paper as it
+   * does on the white one (in OKLab lightness), in the same warm hue at 60% of the chroma, since on dark grey the full
+   * chroma reads as brown rather than a warm tint. The soft ink is 6.8:1 on it, as the light one is on white.
+   */
+  :root {
+    @variant paper-dark {
+      color-scheme: dark;
+      --color-paper: #242424;
+      --color-ink: #ffffff;
+      --color-ink-soft: #ababab;
+      --color-rule: #303030;
+      --color-rule-major: #473a33;
+      --color-rule-bold: #5f483c;
+    }
   }
 
   html,
@@ -46,8 +119,8 @@
     color: var(--color-ink);
     font-family: var(--font-mono);
     background-color: var(--color-paper);
-    /* Printed grain: static fractal noise, tiled. Only the Paper shows it; Sketches paint over it. */
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.16 0 0 0 0 0.12 0 0 0 0 0.07 0.9 0 0 0 -0.42'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E");
+    background-image: var(--paper-ruling);
+    background-size: var(--paper-ruling-size);
     -webkit-font-smoothing: antialiased;
   }
 
@@ -76,10 +149,11 @@
 /*
  * Chrome never moves and is always square. Unlayered and !important so no component class or
  * inline style can bring back a transition, animation, rounded corner, shadow or blur.
+ * A port's elements aren't chrome: what January drew with HTML and CSS (`data-port`) keeps its own.
  */
-*,
-::before,
-::after {
+:not([data-port], [data-port] *),
+:not([data-port], [data-port] *)::before,
+:not([data-port], [data-port] *)::after {
   transition: none !important;
   animation: none !important;
   border-radius: 0 !important;
@@ -90,6 +164,20 @@
 /* The Stage keeps everything inside its frame, even a stray position: fixed. */
 [data-stage] {
   contain: layout paint;
+}
+
+/*
+ * On wide screens, where the frame's centre is a heavy-rule crossing, the Stage adds the bold rules behind an open
+ * sheet (a Sketch, a Genuary cover or a Day).
+ * The space inside the frame is an odd number of pixels across, so 59.5px past the middle puts a 1px line's
+ * centre on the frame's centre.
+ */
+[data-stage][data-sheet] {
+  @variant wide {
+    background-image: var(--stage-ruling);
+    background-size: var(--stage-ruling-size);
+    background-position: calc(50% + 59.5px) calc(50% + 59.5px);
+  }
 }
 
 /*
@@ -110,8 +198,28 @@
   color: var(--color-paper);
 }
 
+/*
+ * Fullscreen, the frame is the whole sheet: still ruled wherever the Sketch leaves the Paper bare. The ruling is
+ * measured from the centre, so the Sketch's centre stays on a heavy-rule crossing, as it is in the frame.
+ */
 [data-stage]:fullscreen {
   border: 0;
   outline: none;
   background-color: var(--color-paper);
+  background-image: var(--paper-ruling);
+  background-size: var(--paper-ruling-size);
+  background-position: calc(50% + 12px) calc(50% + 12px);
+}
+
+/* Fullscreen, a sheet's bold rules cross at the centre too. */
+[data-stage][data-sheet]:fullscreen {
+  background-image: var(--stage-ruling), var(--paper-ruling);
+  background-size: var(--stage-ruling-size), var(--paper-ruling-size);
+  background-position:
+    calc(50% + 60px) calc(50% + 60px),
+    calc(50% + 60px) calc(50% + 60px),
+    calc(50% + 12px) calc(50% + 12px),
+    calc(50% + 12px) calc(50% + 12px),
+    calc(50% + 12px) calc(50% + 12px),
+    calc(50% + 12px) calc(50% + 12px);
 }

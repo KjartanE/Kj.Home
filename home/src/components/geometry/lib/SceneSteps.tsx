@@ -1,11 +1,13 @@
 import * as THREE from "three";
 import { Geometry } from "./Geometry";
 
-// Define a type for step configuration
+/** One step of the construction: its figure, and what the Rail says about it. */
 export interface StepConfig {
+  /** How the step is listed: `vesica piscis`. */
   name: string;
+  /** Where the figure comes from, at most 90 characters, naming its source where that's a text. */
+  note: string;
   setupGeometry: (geometry: Geometry) => void;
-  parentCategory?: string; // Optional parent category name
 }
 
 /**

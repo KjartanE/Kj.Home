@@ -1,67 +1,151 @@
 import * as THREE from "three";
 import { observeSize } from "@/lib/observe-size";
 import { ThreeCleanup } from "@/lib/three/cleanup";
+import { type BlaTable, MAX_BLA_LEVELS, NO_RADIUS } from "./bla";
+import { coordinateDecimals, formatCoordinate, pointAt } from "./coordinates";
+import { rescale, toComplexExp } from "./fixed";
+import { cLog2Abs, scaledParts } from "./floatexp";
 import {
-  type DD,
-  ddToQS,
-  computeReferenceOrbitQS,
-  buildBLA,
-  BLA_TEX_W,
-  BLA_TEX_H,
-  BLA_MAX_LEVELS,
-  BLA_ROW_OFFSETS,
-  ORBIT_TEX_W,
-  ORBIT_TEX_H
-} from "./computeOrbit";
-import {
-  MandelbrotNavigation,
-  MAX_ITER,
-  ITER_SCALE,
-  ITER_FLOOR,
-  type Direction,
-  type View
-} from "./MandelbrotNavigation";
-import { fragmentShader, vertexShader } from "./shader";
+  type FrameView,
+  blaBoundLog2,
+  frameExponent,
+  frameInputs,
+  iterationBudget,
+  log2Offset,
+  viewReachLog2
+} from "./frame";
+import { INTERIOR_UNIFORMS, type InteriorPolynomials, interiorUniforms } from "./interior";
+import { type Direction, type FixedView, MandelbrotNavigation, type View } from "./MandelbrotNavigation";
+import type { ReferenceJob, ReferenceMeta, WorkerRequest, WorkerResponse } from "./orbit.worker";
+import { type OrbitKind, bitsForZoom } from "./reference";
+import { withPngText } from "./png";
+import { FractalRenderer, type PassStats, type Placement, type RenderedImage } from "./renderer";
+import { TEX_WIDTH, fragmentShader, vertexShader } from "./shader";
+import { PNG_KEYWORD, viewText } from "./views";
 
 export interface OrbitStats {
-  /** Entries the reference orbit filled; fewer than `targetIter` means it escaped early. */
+  kind: OrbitKind;
+  /** Fraction bits the reference was computed with. */
+  bits: number;
+  /** The nucleus's period, 0 unless `kind` is "periodic". */
+  period: number;
+  /** Orbit entries stored. */
   length: number;
-  targetIter: number;
+  /** BLA levels built for it. */
+  levels: number;
+}
+
+export type { PassStats };
+
+/** A point on the complex plane as the Rail shows it (see formatCoordinate). */
+export interface Point {
+  x: string;
+  y: string;
+}
+
+export interface Coordinates {
+  /** The centre of the view on screen. */
+  centre: Point;
+  /** The point under the mouse or pen, null while it is off the Stage. */
+  cursor: Point | null;
+}
+
+/** A png of the finished image, carrying the view it shows (see viewText). */
+export interface SavedImage {
+  png: Blob;
+  width: number;
+  height: number;
 }
 
 export interface ExplorerEvents {
-  /** The zoom on screen, every time it changes (each frame of a glide). */
-  onZoom: (zoom: number) => void;
+  /** The zoom on screen as log2, every time it changes (each frame of a glide). */
+  onZoom: (zoomLog2: number) => void;
   /** The view once the visitor has let go of it: the one to save. */
   onSettle: (view: View) => void;
-  /** True while a slow reference-orbit compute is about to block the page. */
-  onComputing: (computing: boolean) => void;
-  /** After each reference-orbit compute. */
+  /**
+   * While a new reference orbit is being computed and nothing new can be shown yet: the fraction
+   * done (null when unknown). Null once it is ready. Only reported after a short delay, so quick
+   * computes don't flicker the Status line.
+   */
+  onComputing: (progress: { fraction: number | null } | null) => void;
+  /** After each new reference orbit. */
   onOrbit: (stats: OrbitStats) => void;
+  /** Each finished pass (preview, full image, supersample) with its GPU time, only while debug is on. */
+  onPass?: (stats: PassStats) => void;
+  /**
+   * "lost" while the browser has taken the WebGL context away, "gone" once it has stayed away too
+   * long to expect it back, null when it is back (or was never lost).
+   */
+  onContextLost?: (state: "lost" | "gone" | null) => void;
+  /** The centre and cursor points, to a tenth of a pixel, whenever they change (at most once a frame). */
+  onCoordinates?: (coordinates: Coordinates) => void;
 }
 
 /** A running Mandelbrot explorer, drawn into a container it fills. */
 export interface Explorer {
-  zoomIn: () => void;
-  zoomOut: () => void;
+  /** A zoom step about the centre: 1.2×, or 8× when `fast`. */
+  zoomIn: (fast?: boolean) => void;
+  zoomOut: (fast?: boolean) => void;
   move: (direction: Direction) => void;
   /** Glides back to the whole set. */
   resetView: () => void;
+  /** Where the view is heading (the view itself once at rest), as saved. */
+  getView: () => View;
+  /** Jumps to `view`, without a glide. */
+  goTo: (view: View) => void;
+  /**
+   * The finished image of the view as a png. Waits for the image to finish if it hasn't; fails if
+   * the visitor moves the view first.
+   */
+  saveImage: () => Promise<SavedImage>;
   /** Swaps the palette for the per-branch diagnostic colours. */
   setDebug: (on: boolean) => void;
+  /** Draws the set's inside in the Paper's colour (any CSS colour), redrawing if that changes it. */
+  setPaper: (paper: string) => void;
   /** Cancels every frame and timer, removes listeners and releases the WebGL context. */
   dispose: () => void;
 }
 
-// Pull-based rendering: the canvas only redraws when something asks for a frame, and once the
-// view has been still for this long it redraws once more at twice the resolution.
-const IDLE_SUPERSAMPLE_MS = 300;
-// Below this iteration count the orbit compute is fast enough (~tens of ms) that a loading line
-// would just flicker; it runs straight away instead.
-const LOADING_ITER_GATE = 12000;
+/** The view counts as moving until it has rested this long (wheel turns arrive in bursts). */
+const REST_MS = 250;
+/** The most iterations a pixel may run, and the most orbit entries a reference may store. */
+const BUDGET_CAP = 1 << 22;
+const STORED_CAP = 1 << 20;
+/** A compute shows on the Status line only once it has taken this long. */
+const STATUS_DELAY_MS = 200;
+/**
+ * The view-centre reference arrives first while the nucleus search runs; it is only drawn if the
+ * nucleus takes longer than this, so a quick search doesn't cost a second full render.
+ */
+const PROVISIONAL_WAIT_MS = 150;
+/** How long to wait for a lost WebGL context before saying it isn't coming back. */
+const CONTEXT_WAIT_MS = 4000;
 
-function floatTexture(data: Float32Array, width: number, height: number): THREE.DataTexture {
-  const texture = new THREE.DataTexture(data, width, height, THREE.RGBAFormat, THREE.FloatType);
+/** The image as a png, with the view it shows written into it. */
+async function encodePng(image: RenderedImage, view: View): Promise<Blob> {
+  const canvas = document.createElement("canvas");
+  canvas.width = image.width;
+  canvas.height = image.height;
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("this browser can't make a png");
+  context.putImageData(new ImageData(image.pixels, image.width, image.height), 0, 0);
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+  if (!blob) throw new Error("this browser can't make a png");
+  const png = withPngText(new Uint8Array(await blob.arrayBuffer()), PNG_KEYWORD, viewText(view));
+  return new Blob([png], { type: "image/png" });
+}
+
+function sameView(a: FixedView, b: FixedView): boolean {
+  const bits = Math.max(a.bits, b.bits);
+  return (
+    a.zoomLog2 === b.zoomLog2 &&
+    rescale(a.cx, a.bits, bits) === rescale(b.cx, b.bits, bits) &&
+    rescale(a.cy, a.bits, bits) === rescale(b.cy, b.bits, bits)
+  );
+}
+
+function floatTexture(data: Float32Array, rows: number): THREE.DataTexture {
+  const texture = new THREE.DataTexture(data, TEX_WIDTH, rows, THREE.RGBAFormat, THREE.FloatType);
   texture.minFilter = THREE.NearestFilter;
   texture.magFilter = THREE.NearestFilter;
   texture.needsUpdate = true;
@@ -69,11 +153,11 @@ function floatTexture(data: Float32Array, width: number, height: number): THREE.
 }
 
 /**
- * Starts the explorer in `container` (which should be positioned) at `view`. Throws if WebGL is unavailable.
+ * Starts the explorer in `container` (which should be positioned) at `view`. Throws if WebGL2 is unavailable.
  * The canvas fills the container and follows its size; nothing is drawn until the first reference orbit is ready.
  */
 export function createExplorer(container: HTMLElement, view: View, events: ExplorerEvents): Explorer {
-  // No antialias: the image is one full-view quad, so multisampling would only cost memory.
+  // No antialias: the image is drawn by the fractal shader; supersampling happens in tiles when idle.
   const renderer = new THREE.WebGLRenderer();
   const canvas = renderer.domElement;
   canvas.style.cssText = "position:absolute;inset:0;display:block;width:100%;height:100%;visibility:hidden";
@@ -83,193 +167,417 @@ export function createExplorer(container: HTMLElement, view: View, events: Explo
   const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
   camera.position.z = 1;
 
-  // Orbit textures: 2D RGBA float32, ORBIT_TEX_W × ORBIT_TEX_H = MAX_ITER entries. The layout
-  // is chosen so iterationBudget() always fits, the texture stays well under typical
-  // MAX_TEXTURE_SIZE limits, and row count is a small power of two for cache friendliness.
-  const orbitReData = new Float32Array(MAX_ITER * 4);
-  const orbitImData = new Float32Array(MAX_ITER * 4);
-  const orbitReTex = floatTexture(orbitReData, ORBIT_TEX_W, ORBIT_TEX_H);
-  const orbitImTex = floatTexture(orbitImData, ORBIT_TEX_W, ORBIT_TEX_H);
+  const uniforms = {
+    uOrbit: { value: null as THREE.DataTexture | null },
+    uOrbitLen: { value: 0 },
+    uBlaA: { value: null as THREE.DataTexture | null },
+    uBlaB: { value: null as THREE.DataTexture | null },
+    uBlaLevels: { value: 0 },
+    uBlaStart: { value: new Int32Array(MAX_BLA_LEVELS + 1) },
+    uBlaCount: { value: new Int32Array(MAX_BLA_LEVELS + 1) },
+    uBlaMaxLog2R: { value: new Float32Array(MAX_BLA_LEVELS + 1) },
+    uBlaMaxLog2RAll: { value: NO_RADIUS },
+    uBlaPlainR2: { value: 0 },
+    uBlaLog2CMax: { value: NO_RADIUS },
+    uUvRect: { value: new THREE.Vector4(0, 0, 1, 1) },
+    uD0: { value: new THREE.Vector2() },
+    uDScale: { value: 1 },
+    uAspect: { value: 1 },
+    uE: { value: 0 },
+    uMaxIter: { value: 1 },
+    uInterior: { value: new Float32Array(INTERIOR_UNIFORMS) },
+    uMiniShape: { value: 0 },
+    uMiniInv: { value: new THREE.Vector2() },
+    uMiniExp: { value: 0 },
+    // White until `setPaper` says otherwise.
+    uPaper: { value: new THREE.Vector3(1, 1, 1) }
+  };
 
-  // BLA textures: (A.re, A.im, B.re, B.im) as a DS pair in blaAB (high limbs) and blaABLo
-  // (low limbs) for ~14 digits of coefficient precision, then rSq in blaR's .r channel.
-  const blaAB = new Float32Array(BLA_TEX_W * BLA_TEX_H * 4);
-  const blaABLo = new Float32Array(BLA_TEX_W * BLA_TEX_H * 4);
-  const blaR = new Float32Array(BLA_TEX_W * BLA_TEX_H * 4);
-  const blaNumEntries = new Array<number>(BLA_MAX_LEVELS).fill(0);
-  const blaABTex = floatTexture(blaAB, BLA_TEX_W, BLA_TEX_H);
-  const blaABLoTex = floatTexture(blaABLo, BLA_TEX_W, BLA_TEX_H);
-  const blaRTex = floatTexture(blaR, BLA_TEX_W, BLA_TEX_H);
-  const textures = [orbitReTex, orbitImTex, blaABTex, blaABLoTex, blaRTex];
-
-  // The quad fills the camera's view whatever the canvas's shape; only the `aspect` uniform follows the size.
+  // The quad fills the camera's view whatever the target's shape; only the `uAspect` uniform follows the size.
   const geometry = new THREE.PlaneGeometry(2, 2);
-  const material = new THREE.ShaderMaterial({
-    uniforms: {
-      center0: { value: new THREE.Vector2(0, 0) },
-      center1: { value: new THREE.Vector2(0, 0) },
-      center2: { value: new THREE.Vector2(0, 0) },
-      center3: { value: new THREE.Vector2(0, 0) },
-      scaleHi: { value: Math.fround(2.0) },
-      scaleLo: { value: 0.0 },
-      aspect: { value: 1 },
-      zoom: { value: 1.0 },
-      maxIterations: { value: MAX_ITER },
-      iterationScale: { value: ITER_SCALE },
-      iterationFloor: { value: ITER_FLOOR },
-      debugMode: { value: 0.0 },
-      blaRelaxFactor: { value: 100.0 },
-      orbitRe: { value: orbitReTex },
-      orbitIm: { value: orbitImTex },
-      orbitCenter0: { value: new THREE.Vector2(0, 0) },
-      orbitCenter1: { value: new THREE.Vector2(0, 0) },
-      orbitCenter2: { value: new THREE.Vector2(0, 0) },
-      orbitCenter3: { value: new THREE.Vector2(0, 0) },
-      orbitLength: { value: MAX_ITER },
-      blaAB: { value: blaABTex },
-      blaABLo: { value: blaABLoTex },
-      blaR: { value: blaRTex },
-      blaRowOffsets: { value: new Float32Array(BLA_ROW_OFFSETS) },
-      blaNumEntries: { value: new Float32Array(BLA_MAX_LEVELS) }
-    },
-    vertexShader,
-    fragmentShader
-  });
+  const material = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, uniforms, vertexShader, fragmentShader });
   scene.add(new THREE.Mesh(geometry, material));
 
-  const navigation = new MandelbrotNavigation(material, canvas);
+  const navigation = new MandelbrotNavigation(canvas);
 
   let disposed = false;
+  let contextLost = false;
   // The container's size in CSS pixels; 0 until it has been measured.
   let width = 0;
   let height = 0;
-  let supersampled = false;
-  let hasOrbit = false;
-  let renderFrame = 0;
-  let idleTimer: ReturnType<typeof setTimeout> | undefined;
-  let orbitFrame = 0;
-  let pendingOrbit: { cx: DD; cy: DD; targetIter: number } | null = null;
+  let aspect = 1;
+  let loopFrame = 0;
+  let lastChange = 0;
+  let debugOn = false;
+  // Development only: `?bench` writes each finished pass's GPU time to the canvas's data-gpu
+  // attribute, so a benchmark can read the normal palette's cost (the Readout needs debug on).
+  const benchmark = process.env.NODE_ENV !== "production" && new URLSearchParams(window.location.search).has("bench");
 
-  const applySize = () => {
-    const ratio = Math.min(window.devicePixelRatio, 2);
-    renderer.setPixelRatio(supersampled ? ratio * 2 : ratio);
-    renderer.setSize(width, height, false);
+  // The reference and everything derived from it.
+  let reference: ReferenceMeta | null = null;
+  let referenceRequest = 0;
+  let builtFor = { zoomLog2: 0, budget: 0 };
+  // Placements (for reprojecting images between views) are measured from the reference in units
+  // of 2^placementUnit, fixed while the reference stays.
+  let placementUnit = 0;
+  let bla: BlaTable | null = null;
+  let polynomials: InteriorPolynomials | null = null;
+
+  // The worker computing references; the newest request supersedes the rest.
+  const worker = new Worker(new URL("./orbit.worker.ts", import.meta.url), { type: "module" });
+  let requested: ReferenceJob | null = null;
+  let provisional: Extract<WorkerResponse, { type: "reference" }> | null = null;
+  let provisionalTimer: ReturnType<typeof setTimeout> | undefined;
+  let statusTimer: ReturnType<typeof setTimeout> | undefined;
+  let progress: { fraction: number | null } | null = null;
+  let statusShown = false;
+
+  // The pointer over the canvas in [-1, 1] view units (y up), and the coordinates last reported.
+  let hover: { x: number; y: number } | null = null;
+  let coordinatesFrame = 0;
+  let lastCoordinates = "";
+  // A png asked for while the image wasn't finished, for the view the visitor was heading to then.
+  let pendingSave: {
+    target: FixedView;
+    promise: Promise<SavedImage>;
+    resolve: (image: SavedImage) => void;
+    reject: (error: Error) => void;
+  } | null = null;
+
+  const frameView = (v: FixedView): FrameView => ({ ...v, aspect });
+
+  const replaceTexture = (key: "uOrbit" | "uBlaA" | "uBlaB", data: Float32Array) => {
+    uniforms[key].value?.dispose();
+    uniforms[key].value = floatTexture(data, data.length / (TEX_WIDTH * 4));
   };
 
-  // Coalesces any number of requests into one render on the next frame.
-  const requestRender = () => {
-    if (disposed || renderFrame) return;
-    renderFrame = requestAnimationFrame(() => {
-      renderFrame = 0;
-      if (!width || !hasOrbit) return;
-      renderer.render(scene, camera);
-      canvas.style.visibility = "visible";
+  const uploadBla = (table: BlaTable) => {
+    bla = table;
+    replaceTexture("uBlaA", table.a);
+    replaceTexture("uBlaB", table.b);
+    uniforms.uBlaLevels.value = table.levels;
+    uniforms.uBlaStart.value.set(table.start);
+    uniforms.uBlaCount.value.set(table.count);
+    uniforms.uBlaMaxLog2R.value.set(table.maxLog2R);
+    uniforms.uBlaMaxLog2RAll.value = table.maxLog2RAll;
+    // Plain z is never below 2^-60, so radii that small never apply to it.
+    uniforms.uBlaPlainR2.value = table.maxLog2RAll >= -62 ? 2 ** (2 * table.maxLog2RAll) : 0;
+    uniforms.uBlaLog2CMax.value = table.log2CMax;
+  };
+
+  const reportOrbit = (ref: ReferenceMeta) =>
+    events.onOrbit({
+      kind: ref.kind,
+      bits: ref.bits,
+      period: ref.period,
+      length: ref.length,
+      levels: bla?.levels ?? 0
     });
-  };
 
-  // Any real activity drops the supersample, restarts the idle wait and queues a render.
-  // Glide steps arrive here through the navigation's onRenderRequest.
-  const markActive = () => {
-    if (disposed) return;
-    if (supersampled) {
-      supersampled = false;
-      applySize();
+  // The per-frame uniforms, from the view on screen right now; `iterations` scales the budget for cheap previews.
+  const applyFrame = (ref: ReferenceMeta, iterations = 1) => {
+    const current = frameView(navigation.getCurrentView());
+    const budget = iterationBudget(current.zoomLog2, BUDGET_CAP, ref.kind === "periodic" ? ref.period : 0);
+    const frame = frameInputs(current, ref, budget, uniforms.uBlaLog2CMax.value, null);
+    uniforms.uD0.value.set(frame.d0x, frame.d0y);
+    uniforms.uDScale.value = frame.dScale;
+    uniforms.uAspect.value = frame.aspect;
+    uniforms.uE.value = frame.E;
+    uniforms.uMaxIter.value = Math.max(1, Math.floor(frame.maxIter * iterations));
+    if (polynomials) interiorUniforms(polynomials, frame.E, uniforms.uInterior.value);
+    uniforms.uMiniShape.value = frame.mini ? (frame.mini.circle ? 2 : 1) : 0;
+    if (frame.mini) {
+      uniforms.uMiniInv.value.set(frame.mini.invRe, frame.mini.invIm);
+      uniforms.uMiniExp.value = frame.mini.exp;
     }
-    clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => {
-      idleTimer = undefined;
-      // Only supersample once the glide has fully settled.
-      if (navigation.animating || !width) return;
-      supersampled = true;
-      applySize();
-      requestRender();
-    }, IDLE_SUPERSAMPLE_MS);
-    requestRender();
   };
 
-  // Computes the reference orbit, then the BLA table derived from it, into the preallocated
-  // buffers, so it can run on every pan or zoom transition without garbage.
-  const updateOrbit = (cx: DD, cy: DD, targetIter: number) => {
-    const length = computeReferenceOrbitQS(cx, cy, targetIter, orbitReData, orbitImData);
-    orbitReTex.needsUpdate = true;
-    orbitImTex.needsUpdate = true;
-
-    buildBLA(length, orbitReData, orbitImData, { ab: blaAB, abLo: blaABLo, r: blaR, numEntries: blaNumEntries });
-    blaABTex.needsUpdate = true;
-    blaABLoTex.needsUpdate = true;
-    blaRTex.needsUpdate = true;
-
-    const numEntriesUniform = material.uniforms.blaNumEntries.value as Float32Array;
-    for (let i = 0; i < BLA_MAX_LEVELS; i++) numEntriesUniform[i] = blaNumEntries[i];
-
-    const cxQS = ddToQS(cx);
-    const cyQS = ddToQS(cy);
-    material.uniforms.orbitCenter0.value.set(cxQS[0], cyQS[0]);
-    material.uniforms.orbitCenter1.value.set(cxQS[1], cyQS[1]);
-    material.uniforms.orbitCenter2.value.set(cxQS[2], cyQS[2]);
-    material.uniforms.orbitCenter3.value.set(cxQS[3], cyQS[3]);
-    material.uniforms.orbitLength.value = length;
-    hasOrbit = true;
-
-    // length < targetIter means the reference orbit escaped early and BLA higher levels are likely all empty.
-    events.onOrbit({ length, targetIter });
+  // Where the view on screen sits, for reprojecting images drawn at other views.
+  const placement = (): Placement => {
+    const ref = reference!;
+    const current = navigation.getCurrentView();
+    const bits = Math.max(current.bits, ref.bits);
+    const offset = toComplexExp(
+      rescale(current.cx, current.bits, bits) - rescale(ref.cx, ref.bits, bits),
+      rescale(current.cy, current.bits, bits) - rescale(ref.cy, ref.bits, bits),
+      bits
+    );
+    const [x, y] = scaledParts(offset, placementUnit);
+    return { x, y: y * aspect, scaleLog2: 1 - current.zoomLog2 - placementUnit };
   };
 
-  const runPendingOrbit = () => {
-    const params = pendingOrbit;
-    pendingOrbit = null;
-    if (!params) return;
-    updateOrbit(params.cx, params.cy, params.targetIter);
-    markActive();
+  const fractal = new FractalRenderer(renderer, scene, camera, {
+    drawFractal: (uvRect, iterations) => {
+      applyFrame(reference!, iterations);
+      uniforms.uUvRect.value.copy(uvRect);
+    },
+    placement,
+    onPass: (pass) => {
+      if (debugOn) events.onPass?.(pass);
+      if (benchmark && pass.kind !== "preview") {
+        canvas.dataset.gpu = `${pass.kind} ${pass.gpuMs === null ? "?" : pass.gpuMs.toFixed(1)} ms · ${pass.width}×${pass.height}`;
+      }
+    }
+  });
+
+  const reportCoordinates = () => {
+    coordinatesFrame = 0;
+    if (disposed || !width) return;
+    const view = navigation.getCurrentView();
+    const decimals = coordinateDecimals(view.zoomLog2, width);
+    const point = (x: bigint, y: bigint): Point => ({
+      x: formatCoordinate(x, view.bits, decimals),
+      y: formatCoordinate(y, view.bits, decimals)
+    });
+    const centre = point(view.cx, view.cy);
+    const cursor = hover ? point(...pointAt(view, aspect, hover.x, hover.y)) : null;
+    const key = `${centre.x} ${centre.y} ${cursor?.x} ${cursor?.y}`;
+    if (key === lastCoordinates) return;
+    lastCoordinates = key;
+    events.onCoordinates?.({ centre, cursor });
+  };
+  const scheduleCoordinates = () => {
+    if (!disposed && !coordinatesFrame && events.onCoordinates)
+      coordinatesFrame = requestAnimationFrame(reportCoordinates);
+  };
+  const onPointerMove = (event: PointerEvent) => {
+    // A finger has no hover: its point is the one it drags.
+    if (event.pointerType === "touch") return;
+    hover = {
+      x: (event.offsetX / (canvas.clientWidth || 1)) * 2 - 1,
+      y: 1 - (event.offsetY / (canvas.clientHeight || 1)) * 2
+    };
+    scheduleCoordinates();
+  };
+  const onPointerLeave = () => {
+    hover = null;
+    scheduleCoordinates();
   };
 
-  // A slow compute waits two frames so the loading line can paint before the main thread blocks:
-  // the first lets React commit it, the second runs after the browser has painted it. Requests
-  // made meanwhile coalesce; only the latest (cx, cy, targetIter) runs.
-  const scheduleOrbit = (cx: DD, cy: DD, targetIter: number) => {
-    pendingOrbit = { cx, cy, targetIter };
-    if (orbitFrame) return;
-    if (targetIter < LOADING_ITER_GATE) {
-      runPendingOrbit();
+  const cancelSave = (reason: string) => {
+    pendingSave?.reject(new Error(reason));
+    pendingSave = null;
+  };
+  const completeSave = () => {
+    const save = pendingSave!;
+    pendingSave = null;
+    const image = fractal.readImage();
+    if (!image) {
+      save.reject(new Error("the image isn't finished"));
       return;
     }
-    events.onComputing(true);
-    orbitFrame = requestAnimationFrame(() => {
-      orbitFrame = requestAnimationFrame(() => {
-        orbitFrame = 0;
-        runPendingOrbit();
-        events.onComputing(false);
-      });
-    });
+    encodePng(image, navigation.getView()).then(
+      (png) => save.resolve({ png, width: image.width, height: image.height }),
+      (error: unknown) => save.reject(error instanceof Error ? error : new Error(String(error)))
+    );
   };
+
+  // The frame loop runs only while there is something to do: the view moving, or a pass unfinished.
+  const tick = () => {
+    loopFrame = 0;
+    if (disposed || contextLost || !width || !reference) return;
+    const moving = navigation.animating || performance.now() - lastChange < REST_MS;
+    fractal.frame(moving);
+    canvas.style.visibility = "visible";
+    if (pendingSave && !moving && fractal.finished) completeSave();
+    if (moving || fractal.busy) loopFrame = requestAnimationFrame(tick);
+  };
+  const requestFrame = () => {
+    if (!disposed && !loopFrame) loopFrame = requestAnimationFrame(tick);
+  };
+  // The view changed (a glide step, a drag): show it moving.
+  const markActive = () => {
+    lastChange = performance.now();
+    requestFrame();
+    scheduleCoordinates();
+    // A glide already under way may finish; the visitor heading somewhere else cancels the png.
+    if (pendingSave && !sameView(navigation.getTargetView(), pendingSave.target)) {
+      cancelSave("the view moved before the image was finished");
+    }
+  };
+  // Something the image depends on changed: redraw it all.
+  const redraw = () => {
+    fractal.invalidate();
+    requestFrame();
+  };
+
+  const showStatus = (next: { fraction: number | null } | null) => {
+    progress = next;
+    if (statusShown) events.onComputing(progress);
+  };
+  const finishCompute = () => {
+    clearTimeout(statusTimer);
+    statusTimer = undefined;
+    progress = null;
+    if (statusShown) events.onComputing(null);
+    statusShown = false;
+  };
+
+  const applyReference = (message: Extract<WorkerResponse, { type: "reference" }>) => {
+    const request = requested!;
+    reference = message.reference;
+    referenceRequest = message.id;
+    builtFor = { zoomLog2: request.zoomLog2, budget: request.budget };
+    placementUnit = frameExponent(request.zoomLog2);
+    replaceTexture("uOrbit", message.orbit);
+    uniforms.uOrbitLen.value = message.reference.length;
+    polynomials = message.interior;
+    uploadBla(message.bla);
+    reportOrbit(message.reference);
+    finishCompute();
+    redraw();
+  };
+
+  worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
+    if (disposed) return;
+    const message = event.data;
+    if (message.type === "bla") {
+      if (message.reference !== referenceRequest || !reference) return;
+      uploadBla(message.bla);
+      reportOrbit(reference);
+      redraw();
+      return;
+    }
+    if (!requested || message.id !== requested.id) return;
+    if (message.type === "progress") {
+      showStatus({ fraction: message.fraction });
+      return;
+    }
+    clearTimeout(provisionalTimer);
+    if (message.final) {
+      provisional = null;
+      applyReference(message);
+    } else if (!reference) {
+      // Nothing on screen yet: show the centre reference straight away.
+      applyReference(message);
+    } else {
+      provisional = message;
+      provisionalTimer = setTimeout(() => {
+        if (provisional && !disposed) applyReference(provisional);
+        provisional = null;
+      }, PROVISIONAL_WAIT_MS);
+    }
+  };
+
+  const requestReference = (view: FrameView, budget: number) => {
+    // An identical request already in flight (same precision and budget, within a pixel) can stand.
+    if (requested && requested.id !== referenceRequest && requested.bits === view.bits && requested.budget === budget) {
+      const sameZoom = Math.abs(requested.zoomLog2 - view.zoomLog2) < 0.1;
+      const moved = cLog2Abs(
+        toComplexExp(
+          view.cx - rescale(requested.cx, requested.bits, view.bits),
+          view.cy - rescale(requested.cy, requested.bits, view.bits),
+          view.bits
+        )
+      );
+      if (sameZoom && moved < 1 - view.zoomLog2 - 10) return;
+    }
+    const job: ReferenceJob = {
+      type: "reference",
+      id: (requested?.id ?? 0) + 1,
+      cx: view.cx,
+      cy: view.cy,
+      bits: view.bits,
+      zoomLog2: view.zoomLog2,
+      aspect: view.aspect,
+      budget,
+      maxLength: Math.min(budget + 1, STORED_CAP)
+    };
+    requested = job;
+    provisional = null;
+    clearTimeout(provisionalTimer);
+    worker.postMessage(job satisfies WorkerRequest);
+    clearTimeout(statusTimer);
+    statusTimer = setTimeout(() => {
+      statusShown = true;
+      events.onComputing(progress ?? { fraction: null });
+    }, STATUS_DELAY_MS);
+  };
+
+  /** Whether the reference there is (if any) no longer suits `target` at `budget` iterations. */
+  const isStale = (target: FrameView, budget: number): boolean =>
+    !reference ||
+    bitsForZoom(target.zoomLog2) > reference.bits ||
+    log2Offset(target, reference) > 1 - target.zoomLog2 + 4 ||
+    (reference.kind === "full" && budget > builtFor.budget * 1.25) ||
+    (reference.kind !== "periodic" && Math.abs(target.zoomLog2 - builtFor.zoomLog2) > 8);
+
+  // Once the view rests: a new reference if the current one no longer suits the view, otherwise a
+  // new BLA table if the view has outgrown (or shrunk well inside) the one there is.
+  const reviewReference = () => {
+    if (disposed) return;
+    const target = frameView(navigation.getTargetView());
+    const budget = iterationBudget(target.zoomLog2, BUDGET_CAP);
+    if (isStale(target, budget)) {
+      requestReference(target, budget);
+      return;
+    }
+    if (reference && bla) {
+      const reach = viewReachLog2(target, reference);
+      if (reach > bla.log2CMax || reach < bla.log2CMax - 3) {
+        worker.postMessage({
+          type: "bla",
+          reference: referenceRequest,
+          log2CMax: blaBoundLog2(target, reference)
+        } satisfies WorkerRequest);
+      }
+    }
+  };
+
+  // The browser can take the context away (a GPU reset, too many contexts). three.js rebuilds its
+  // own state when it comes back; everything drawn is redrawn. The loss forced by dispose() is ignored.
+  let lostTimer: ReturnType<typeof setTimeout> | undefined;
+  const onContextLost = (event: Event) => {
+    event.preventDefault();
+    if (disposed) return;
+    contextLost = true;
+    events.onContextLost?.("lost");
+    // A browser that has given up on the GPU may never give the context back.
+    clearTimeout(lostTimer);
+    lostTimer = setTimeout(() => {
+      if (contextLost && !disposed) events.onContextLost?.("gone");
+    }, CONTEXT_WAIT_MS);
+  };
+  const onContextRestored = () => {
+    if (disposed) return;
+    contextLost = false;
+    clearTimeout(lostTimer);
+    fractal.restore();
+    events.onContextLost?.(null);
+    redraw();
+  };
+  canvas.addEventListener("webglcontextlost", onContextLost);
+  canvas.addEventListener("webglcontextrestored", onContextRestored);
+  canvas.addEventListener("pointermove", onPointerMove);
+  canvas.addEventListener("pointerleave", onPointerLeave);
 
   navigation.onRenderRequest = markActive;
   navigation.onZoomChange = events.onZoom;
   navigation.onSettle = events.onSettle;
-  navigation.onOrbitUpdate = scheduleOrbit;
+  navigation.onIdle = reviewReference;
   navigation.init();
   navigation.setView(view);
-  navigation.triggerOrbitUpdate();
+  reviewReference();
 
   const stopObserving = observeSize(container, (nextWidth, nextHeight) => {
     if (nextWidth === width && nextHeight === height) return;
     width = nextWidth;
     height = nextHeight;
-    const aspect = width / height;
-    material.uniforms.aspect.value = aspect;
+    aspect = width / height;
     navigation.setAspect(aspect);
-    // Back to the baseline resolution; the supersample pass returns once the view is idle again.
-    supersampled = false;
-    applySize();
-    markActive();
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(width, height, false);
+    fractal.resize(canvas.width, canvas.height);
+    requestFrame();
+    scheduleCoordinates();
   });
 
   return {
-    zoomIn: () => {
-      if (!disposed) navigation.zoomIn();
+    zoomIn: (fast) => {
+      if (!disposed) navigation.zoomIn(fast);
     },
-    zoomOut: () => {
-      if (!disposed) navigation.zoomOut();
+    zoomOut: (fast) => {
+      if (!disposed) navigation.zoomOut(fast);
     },
     move: (direction) => {
       if (!disposed) navigation.move(direction);
@@ -277,21 +585,71 @@ export function createExplorer(container: HTMLElement, view: View, events: Explo
     resetView: () => {
       if (!disposed) navigation.reset();
     },
+    getView: () => navigation.getView(),
+    goTo: (next) => {
+      if (disposed) return;
+      navigation.setView(next);
+      // A reference made for somewhere else would only draw nonsense there: show nothing new (the
+      // last image stays up) until the new one is ready.
+      const target = frameView(navigation.getTargetView());
+      if (isStale(target, iterationBudget(target.zoomLog2, BUDGET_CAP))) reference = null;
+      events.onSettle(navigation.getView());
+      reviewReference();
+    },
+    saveImage: () => {
+      if (disposed) return Promise.reject(new Error("the explorer has closed"));
+      if (pendingSave) return pendingSave.promise;
+      let resolve!: (image: SavedImage) => void;
+      let reject!: (error: Error) => void;
+      const promise = new Promise<SavedImage>((onResolve, onReject) => {
+        resolve = onResolve;
+        reject = onReject;
+      });
+      pendingSave = { target: navigation.getTargetView(), promise, resolve, reject };
+      // The frame loop finishes the save, now if the image is already finished.
+      requestFrame();
+      return promise;
+    },
     setDebug: (on) => {
-      material.uniforms.debugMode.value = on ? 1.0 : 0.0;
-      markActive();
+      if (on === debugOn) return;
+      debugOn = on;
+      // The diagnostic palette is a separate shader build, so the normal one carries no counters.
+      material.defines = on ? { DEBUG: 1 } : {};
+      material.needsUpdate = true;
+      redraw();
+    },
+    setPaper: (paper) => {
+      // As sRGB channels: the shaders write them straight into the image.
+      const channels = { r: 0, g: 0, b: 0 };
+      new THREE.Color(paper).getRGB(channels, THREE.SRGBColorSpace);
+      const next = new THREE.Vector3(channels.r, channels.g, channels.b);
+      if (next.equals(uniforms.uPaper.value)) return;
+      uniforms.uPaper.value.copy(next);
+      fractal.setPaper(next);
+      redraw();
     },
     dispose: () => {
       if (disposed) return;
       disposed = true;
-      cancelAnimationFrame(renderFrame);
-      cancelAnimationFrame(orbitFrame);
-      clearTimeout(idleTimer);
+      cancelAnimationFrame(loopFrame);
+      cancelAnimationFrame(coordinatesFrame);
+      cancelSave("the explorer has closed");
+      clearTimeout(provisionalTimer);
+      clearTimeout(statusTimer);
+      clearTimeout(lostTimer);
+      worker.terminate();
       stopObserving();
       navigation.cleanup();
+      canvas.removeEventListener("webglcontextlost", onContextLost);
+      canvas.removeEventListener("webglcontextrestored", onContextRestored);
+      canvas.removeEventListener("pointermove", onPointerMove);
+      canvas.removeEventListener("pointerleave", onPointerLeave);
+      fractal.dispose();
       geometry.dispose();
       material.dispose();
-      for (const texture of textures) texture.dispose();
+      uniforms.uOrbit.value?.dispose();
+      uniforms.uBlaA.value?.dispose();
+      uniforms.uBlaB.value?.dispose();
       ThreeCleanup.disposeRenderer(renderer);
     }
   };

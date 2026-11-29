@@ -1,62 +1,71 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { usePausedRef, useSketchPaused } from "@/components/shell/contract";
+import { usePaper, usePausedRef, useSketchPaused } from "@/components/shell/contract";
 import { observeSize } from "@/lib/observe-size";
-import { calculatePoints, computeBBox, getActiveArms, lerp, slowInOut, lerpColor, TAU } from "./math";
-import type { BBox, Point } from "./math";
-import type { SpirographParams } from "./types";
+import { onPaper } from "@/lib/paper";
+import { drawnRotations, getActiveArms } from "./harmonics";
+import { computeBBox, lerp, lerpColor, sampleCurve, screenDensity, slowInOut, TAU, type ExtraDrift } from "./math";
+import { playbackDone, playbackProgress } from "./playback";
+import { BACKGROUND, LINE_COLOR, PATTERN_KEYS, type SpirographParams } from "./types";
 
 interface SpirographSceneProps {
   params: SpirographParams;
+  /** Counts presses of `draw`: each new count draws the pattern once with the pen, then rests on it again. */
+  penPass: number;
+  /** Told whether nothing would move even if playing: the pattern still and no pen pass under way. */
+  onIdle?: (idle: boolean) => void;
 }
 
 const GRADIENT_COLORS = ["#667eea", "#764ba2", "#f093fb", "#f5576c"];
 
-// Changing any of these invalidates the cached static-mode curve.
-const STATIC_RECALC_KEYS: (keyof SpirographParams)[] = [
-  "arm1Radius",
-  "arm1Speed",
-  "arm1Phase",
-  "arm2Radius",
-  "arm2Speed",
-  "arm2Phase",
-  "arm3Enabled",
-  "arm3Radius",
-  "arm3Speed",
-  "arm3Phase",
-  "arm4Enabled",
-  "arm4Radius",
-  "arm4Speed",
-  "arm4Phase",
-  "radialOffset",
-  "phaseOffset",
-  "scaleOffset",
-  "rotations",
-  "animationMode"
-];
+/** The most points a still drawing is sampled at, and a moving one, which is sampled again every frame. */
+const STILL_POINTS = 400_000;
+const MOVING_POINTS = 60_000;
 
 /** The most the clock moves between two frames, so a backgrounded browser tab resumes where it left off. */
 const MAX_STEP_MS = 250;
 
-function recalcSig(p: SpirographParams): string {
-  return STATIC_RECALC_KEYS.map((k) => String(p[k])).join("|");
+/** How long one pass of the motion (or the pen) lasts, in ms. */
+function passMs(p: SpirographParams): number {
+  return Math.max(0.1, p.duration) * 1000;
+}
+
+/** Changing any of these changes the still drawing. */
+function shapeSignature(p: SpirographParams): string {
+  return PATTERN_KEYS.map((key) => String(p[key])).join("|");
+}
+
+/** Whether the motion moves anything on its own at `elapsed` ms. */
+function motionLive(p: SpirographParams, elapsed: number): boolean {
+  return p.motion !== "still" && !playbackDone(elapsed, passMs(p), p.animLoopMode);
 }
 
 /**
- * The Spirograph's canvas, filling its parent. It animates only while something moves on its own:
- * when paused, or in "Complete" mode, it draws once per change of settings or size.
+ * The Spirograph's canvas, filling its parent. It opens on the finished drawing and animates only while something
+ * moves: a pen pass (`penPass`), or a motion other than still until a single pass has ended. Otherwise it draws once
+ * per change of settings, size or Paper. Mount it again (a new `key`) to start the motion from the beginning.
  */
-export function SpirographScene({ params }: SpirographSceneProps) {
+export function SpirographScene({ params, penPass, onIdle }: SpirographSceneProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const paused = useSketchPaused();
   const pausedRef = usePausedRef();
+  const paper = usePaper();
 
-  // The render loop outlives renders: it reads the latest params from here,
+  // The render loop outlives renders: it reads the latest params and Paper from here,
   // and is woken through wakeRef when they (or pause) change.
   const paramsRef = useRef(params);
+  const paperRef = useRef(paper);
   const wakeRef = useRef<(() => void) | null>(null);
+  const onIdleRef = useRef(onIdle);
+  // The pen pass: under way or not, and its own clock. Only a press after this scene mounted starts one.
+  const penRef = useRef({ active: false, elapsed: 0 });
+  const penPassAtMount = useRef(penPass);
+
+  useEffect(() => {
+    onIdleRef.current = onIdle;
+  }, [onIdle]);
 
   useEffect(() => {
     paramsRef.current = params;
@@ -64,8 +73,19 @@ export function SpirographScene({ params }: SpirographSceneProps) {
   }, [params]);
 
   useEffect(() => {
+    paperRef.current = paper;
+    wakeRef.current?.();
+  }, [paper]);
+
+  useEffect(() => {
     wakeRef.current?.();
   }, [paused]);
+
+  useEffect(() => {
+    if (penPass === penPassAtMount.current) return;
+    penRef.current = { active: true, elapsed: 0 };
+    wakeRef.current?.();
+  }, [penPass]);
 
   useEffect(() => {
     const root = rootRef.current;
@@ -80,11 +100,13 @@ export function SpirographScene({ params }: SpirographSceneProps) {
     let height = 0;
     let dpr = 1;
 
-    let points: Point[] = [];
-    let bbox: BBox = { minX: -1, maxX: 1, minY: -1, maxY: 1 };
-    let lastStaticSig = "";
+    let points: Float64Array = new Float64Array(0);
+    let pointCount = 0;
+    let scale = 1;
+    let lastStillSignature = "";
+    let lastIdle: boolean | null = null;
 
-    // Animation clock: milliseconds of unpaused play. It stands still while paused.
+    // Motion clock: milliseconds of unpaused play. It stands still while paused.
     let elapsed = 0;
     let lastNow: number | null = null;
 
@@ -96,75 +118,58 @@ export function SpirographScene({ params }: SpirographSceneProps) {
       canvas.style.height = `${height}px`;
     };
 
-    const getAnimProgress = (p: SpirographParams, playhead: number): number => {
-      const drawTime = Math.max(0.01, 1 - p.holdAtEnd);
-      let progress = playhead < drawTime ? playhead / drawTime : 1;
-      if (p.animLoopMode === "Loop") {
-        progress = progress % 1;
-      } else if (p.animLoopMode === "Ping-Pong") {
-        progress = progress % 2;
-        if (progress > 1) progress = 2 - progress;
-      } else {
-        progress = Math.min(progress, 1);
-      }
-      return progress;
-    };
-
-    const computeScale = (): number => {
-      const halfW = Math.max(Math.abs(bbox.minX), Math.abs(bbox.maxX), 1);
-      const halfH = Math.max(Math.abs(bbox.minY), Math.abs(bbox.maxY), 1);
+    /** The scale that fits the curve, centred on the hub, inside 90% of the canvas's shorter side. */
+    const fitToCanvas = () => {
+      const box = computeBBox(points);
+      const halfW = Math.max(Math.abs(box.minX), Math.abs(box.maxX), 1);
+      const halfH = Math.max(Math.abs(box.minY), Math.abs(box.maxY), 1);
       const available = Math.min(width, height) * 0.45;
-      return Math.min(available / halfW, available / halfH);
+      scale = Math.min(available / halfW, available / halfH);
     };
 
-    const drawCurve = (p: SpirographParams, scale: number, currentPointIndex: number) => {
-      if (currentPointIndex <= 0 || points.length === 0) return;
+    const drawCurve = (p: SpirographParams, lineColor: string, lastIndex: number) => {
+      if (lastIndex <= 0 || pointCount === 0) return;
       ctx.lineWidth = p.lineWidth;
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
       if (p.glowEffect) {
-        ctx.shadowColor = p.lineColor;
+        ctx.shadowColor = lineColor;
         ctx.shadowBlur = 15;
       } else {
         ctx.shadowBlur = 0;
       }
 
       if (p.gradientLine) {
-        const segmentSize = Math.max(1, Math.floor(currentPointIndex / 800));
-        for (let i = 0; i < currentPointIndex; i += segmentSize) {
-          const startIdx = i;
-          const endIdx = Math.min(i + segmentSize + 1, currentPointIndex);
-          if (endIdx - startIdx < 2) continue;
-          const sp = i / Math.max(1, points.length - 1);
-          const ci = sp * (GRADIENT_COLORS.length - 1);
-          const cLower = Math.floor(ci);
-          const cUpper = Math.min(cLower + 1, GRADIENT_COLORS.length - 1);
-          ctx.strokeStyle = lerpColor(GRADIENT_COLORS[cLower], GRADIENT_COLORS[cUpper], ci - cLower);
+        const segmentSize = Math.max(1, Math.floor(lastIndex / 800));
+        for (let i = 0; i < lastIndex; i += segmentSize) {
+          const end = Math.min(i + segmentSize + 1, lastIndex);
+          if (end - i < 2) continue;
+          const along = i / Math.max(1, pointCount - 1);
+          const ci = along * (GRADIENT_COLORS.length - 1);
+          const lower = Math.floor(ci);
+          const upper = Math.min(lower + 1, GRADIENT_COLORS.length - 1);
+          ctx.strokeStyle = lerpColor(GRADIENT_COLORS[lower], GRADIENT_COLORS[upper], ci - lower);
           ctx.beginPath();
-          ctx.moveTo(points[startIdx].x * scale, points[startIdx].y * scale);
-          for (let j = startIdx + 1; j < endIdx; j++) {
-            ctx.lineTo(points[j].x * scale, points[j].y * scale);
-          }
+          ctx.moveTo(points[i * 2] * scale, points[i * 2 + 1] * scale);
+          for (let j = i + 1; j < end; j++) ctx.lineTo(points[j * 2] * scale, points[j * 2 + 1] * scale);
           ctx.stroke();
         }
       } else {
-        ctx.strokeStyle = p.lineColor;
+        ctx.strokeStyle = lineColor;
         ctx.beginPath();
-        ctx.moveTo(points[0].x * scale, points[0].y * scale);
-        for (let i = 1; i <= currentPointIndex; i++) {
-          ctx.lineTo(points[i].x * scale, points[i].y * scale);
-        }
+        ctx.moveTo(points[0] * scale, points[1] * scale);
+        for (let i = 1; i <= lastIndex; i++) ctx.lineTo(points[i * 2] * scale, points[i * 2 + 1] * scale);
         ctx.stroke();
       }
       ctx.shadowBlur = 0;
     };
 
-    const drawMechanism = (p: SpirographParams, easedProgress: number, scale: number) => {
-      const currentAngle = easedProgress * p.rotations * TAU;
-      const rotationNumber = easedProgress * p.rotations;
-      const phaseDrift = ((p.phaseOffset * Math.PI) / 180) * rotationNumber;
-      const scaleDrift = 1 + p.scaleOffset * rotationNumber;
-      const arms = getActiveArms(p);
+    /** The arms at `progress` (0 to 1) of `rotations`, as the pen's linkage. */
+    const drawMechanism = (p: SpirographParams, progress: number, rotations: number) => {
+      const angle = progress * rotations * TAU;
+      const rotation = progress * rotations;
+      const phaseDrift = ((p.phaseOffset * Math.PI) / 180) * rotation;
+      const scaleDrift = 1 + p.scaleOffset * rotation;
 
       ctx.globalAlpha = p.mechanismAlpha;
       ctx.strokeStyle = "#ff6b6b";
@@ -172,9 +177,8 @@ export function SpirographScene({ params }: SpirographSceneProps) {
 
       let armX = 0;
       let armY = 0;
-      for (let i = 0; i < arms.length; i++) {
-        const arm = arms[i];
-        const armAngle = currentAngle * arm.speed + arm.phase + phaseDrift;
+      for (const arm of getActiveArms(p)) {
+        const armAngle = angle * arm.speed + arm.phase + phaseDrift;
         const armRadius = arm.radius * scaleDrift;
 
         ctx.beginPath();
@@ -204,87 +208,115 @@ export function SpirographScene({ params }: SpirographSceneProps) {
       ctx.fill();
     };
 
-    const drawProgressBar = (progress: number) => {
+    /** A track in faint ink, filled in half-strength ink as far as the drawing has got. */
+    const drawProgressBar = (progress: number, ink: string) => {
       const barWidth = width * 0.3;
       const barHeight = 3;
       const barX = (width - barWidth) / 2;
       const barY = height - 28;
-      ctx.fillStyle = "rgba(0, 0, 0, 0.15)";
+      ctx.fillStyle = ink;
+      ctx.globalAlpha = 0.15;
       ctx.fillRect(barX, barY, barWidth, barHeight);
-      ctx.fillStyle = "rgba(0, 0, 0, 0.5)";
+      ctx.globalAlpha = 0.5;
       ctx.fillRect(barX, barY, barWidth * progress, barHeight);
+      ctx.globalAlpha = 1;
     };
 
-    /** Draws the picture at the clock's current time. */
+    /** The still drawing's points, sampled again only when the shape changes. */
+    const stillPoints = (p: SpirographParams) => {
+      const signature = shapeSignature(p);
+      if (signature === lastStillSignature) return;
+      const rotations = drawnRotations(p);
+      points = sampleCurve(p, rotations, screenDensity(p, rotations, STILL_POINTS));
+      pointCount = points.length / 2;
+      lastStillSignature = signature;
+      fitToCanvas();
+    };
+
+    /** Draws the picture at the clocks' current time. */
     const draw = () => {
       if (width === 0 || height === 0) return;
       if ((window.devicePixelRatio || 1) !== dpr) fitCanvas();
       const p = paramsRef.current;
+      const paper = paperRef.current;
+      const pen = penRef.current;
 
-      const duration = Math.max(0.1, p.duration) * 1000;
-      const playhead = (elapsed % duration) / duration;
-      const animProgress = getAnimProgress(p, playhead);
-      const easedProgress = slowInOut(animProgress, 1.5);
+      // How much of the curve shows, whether the linkage shows with it, and how far the bar along the bottom is.
+      let shown = 1;
+      let linkage: number | null = null;
+      let bar: number | null = null;
 
-      const mode = p.animationMode;
-      const sig = recalcSig(p);
-
-      let drawProgress = 1;
-      let showMech = false;
-      let animPhase = 0;
-      let animOffset = 0;
-      let animScale = 0;
-
-      if (mode === "Draw" || mode === "Complete") {
-        if (sig !== lastStaticSig) {
-          points = calculatePoints(p);
-          bbox = computeBBox(points);
-          lastStaticSig = sig;
+      if (pen.active || p.motion === "still" || p.motion === "draw") {
+        stillPoints(p);
+        if (pen.active || p.motion === "draw") {
+          const progress = pen.active
+            ? Math.min(1, pen.elapsed / passMs(p))
+            : playbackProgress(elapsed, passMs(p), p.holdAtEnd, p.animLoopMode);
+          shown = slowInOut(progress, 1.5);
+          if (p.showMechanism && progress < 1) linkage = shown;
+          bar = progress;
         }
-        drawProgress = mode === "Draw" ? easedProgress : 1;
-        showMech = mode === "Draw" && p.showMechanism && animProgress < 1;
       } else {
-        if (mode === "Animate Phase" || mode === "Animate All") {
-          animPhase = lerp(p.animPhaseFrom, p.animPhaseTo, easedProgress) * (180 / Math.PI);
-        }
-        if (mode === "Animate Offset" || mode === "Animate All") {
-          animOffset = lerp(p.animOffsetFrom, p.animOffsetTo, easedProgress);
-        }
-        if (mode === "Animate Scale" || mode === "Animate All") {
-          animScale = lerp(p.animScaleFrom, p.animScaleTo, easedProgress);
-        }
-        points = calculatePoints(p, animPhase, animOffset, animScale);
-        bbox = computeBBox(points);
-        lastStaticSig = sig;
-        drawProgress = 1;
-        showMech = false;
+        const progress = playbackProgress(elapsed, passMs(p), p.holdAtEnd, p.animLoopMode);
+        const eased = slowInOut(progress, 1.5);
+        const sweeps = (drift: "phase" | "offset" | "scale") => p.motion === drift || p.motion === "all";
+        const extra: ExtraDrift = {
+          phase: sweeps("phase") ? lerp(p.animPhaseFrom, p.animPhaseTo, eased) * (180 / Math.PI) : 0,
+          offset: sweeps("offset") ? lerp(p.animOffsetFrom, p.animOffsetTo, eased) : 0,
+          scale: sweeps("scale") ? lerp(p.animScaleFrom, p.animScaleTo, eased) : 0
+        };
+        // A swept drift turns, grows or spirals the curve as it goes: all the rotations show.
+        points = sampleCurve(p, p.rotations, screenDensity(p, p.rotations, MOVING_POINTS), extra);
+        pointCount = points.length / 2;
+        lastStillSignature = "";
+        fitToCanvas();
+        bar = progress;
       }
 
+      // A clear canvas shows the Paper's ruling; off the grid, the background colour covers it. In device
+      // pixels, so a canvas a fraction of a CSS pixel over keeps no stale column.
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      if (p.grid) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+      } else {
+        ctx.fillStyle = onPaper(p.bgColor, BACKGROUND, paper);
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.fillStyle = p.bgColor;
-      ctx.fillRect(0, 0, width, height);
+      ctx.translate(width / 2, height / 2);
 
-      const scale = computeScale();
-      const cx = width / 2;
-      const cy = height / 2;
-      ctx.translate(cx, cy);
-
-      const currentPointIndex = Math.floor(drawProgress * (points.length - 1));
-      drawCurve(p, scale, currentPointIndex);
-      if (showMech) drawMechanism(p, easedProgress, scale);
+      drawCurve(p, onPaper(p.lineColor, LINE_COLOR, paper), Math.floor(shown * (pointCount - 1)));
+      if (linkage !== null) drawMechanism(p, linkage, drawnRotations(p));
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      if (mode !== "Complete") drawProgressBar(animProgress);
+      if (bar !== null) drawProgressBar(bar, paper.ink);
     };
 
     const frame = (now: number) => {
       rafId = 0;
       if (disposed) return;
-      // Nothing moves on its own while paused, or once the whole curve is shown.
-      const moving = !pausedRef.current && paramsRef.current.animationMode !== "Complete";
-      if (moving && lastNow !== null) elapsed += Math.min(now - lastNow, MAX_STEP_MS);
+      const p = paramsRef.current;
+      const pen = penRef.current;
+      // Nothing moves while paused, once a pen pass is over, or in a still motion (or once its single pass has ended).
+      const live = pen.active || motionLive(p, elapsed);
+      const moving = live && !pausedRef.current;
+      if (moving && lastNow !== null) {
+        const step = Math.min(now - lastNow, MAX_STEP_MS);
+        if (pen.active) {
+          pen.elapsed += step;
+          if (pen.elapsed >= passMs(p)) pen.active = false;
+        } else {
+          elapsed += step;
+        }
+      }
       lastNow = moving ? now : null;
       draw();
+
+      const idle = !(pen.active || motionLive(p, elapsed));
+      if (idle !== lastIdle) {
+        lastIdle = idle;
+        onIdleRef.current?.(idle);
+      }
       if (moving) wake();
     };
 
@@ -296,6 +328,7 @@ export function SpirographScene({ params }: SpirographSceneProps) {
       width = w;
       height = h;
       fitCanvas();
+      if (pointCount > 0) fitToCanvas();
       draw(); // resizing cleared the canvas: repaint before the browser shows it
     });
     wakeRef.current = wake;

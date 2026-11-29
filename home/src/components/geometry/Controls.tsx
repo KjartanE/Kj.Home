@@ -1,5 +1,7 @@
 import { Action, Actions } from "@/components/ui/action";
 import { ControlGroup, Hint, Readout } from "@/components/ui/controls";
+import { SelectField } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import type { StepConfig } from "./lib/SceneSteps";
 
 interface ControlsProps {
@@ -7,17 +9,21 @@ interface ControlsProps {
   /** Index of the step on the Stage. */
   step: number;
   onStep: (index: number) => void;
+  /** Whether the construction is drawn over the Paper's ruling. */
+  grid: boolean;
+  onGrid: (grid: boolean) => void;
 }
 
-/** The step on the Stage, ways to move between steps, and every step to jump to. */
-export function Controls({ steps, step, onStep }: ControlsProps) {
+/** The step on the Stage, ways to move between steps or pick a figure, and the figure's note. */
+export function Controls({ steps, step, onStep, grid, onGrid }: ControlsProps) {
+  const names = steps.map(({ name }) => name);
+
   return (
     <>
       <ControlGroup>
         <Readout label="step">
           {step + 1} / {steps.length}
         </Readout>
-        <Readout label="figure">{steps[step].name.toLowerCase()}</Readout>
         <Actions>
           <Action disabled={step === 0} onClick={() => onStep(step - 1)}>
             ← prev
@@ -26,19 +32,22 @@ export function Controls({ steps, step, onStep }: ControlsProps) {
             next →
           </Action>
         </Actions>
-        <Hint>keys: ← → or swipe to step</Hint>
+        <Switch checked={grid} onCheckedChange={onGrid}>
+          grid
+        </Switch>
+        <Hint>← → or swipe to step</Hint>
       </ControlGroup>
-      <ControlGroup title="steps">
-        <ol>
-          {steps.map(({ name, parentCategory }, index) => (
-            <li key={name}>
-              <Action aria-pressed={index === step} onClick={() => onStep(index)} className="text-left">
-                <span className="inline-block w-[2ch] text-right tabular-nums">{index + 1}</span>{" "}
-                <span className={parentCategory ? "pl-[2ch]" : undefined}>{name.toLowerCase()}</span>
-              </Action>
-            </li>
-          ))}
-        </ol>
+      <ControlGroup title="figure">
+        <SelectField
+          label="figure"
+          wide
+          value={names[step]}
+          options={names}
+          onChange={(name) => onStep(names.indexOf(name))}
+        />
+      </ControlGroup>
+      <ControlGroup title="note">
+        <p className="text-ink-soft">{steps[step].note}</p>
       </ControlGroup>
     </>
   );

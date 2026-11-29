@@ -3,17 +3,10 @@ import type { Capture } from "@/lib/audio";
 /** How far each frame moves toward the new samples (0–1); lower is smoother. */
 const SMOOTHING = 0.3;
 
-/** Where each channel's line sits: the right one a little to the right and above the left. */
-const LEFT_LINE = { xOffset: -0.02, yOffset: 0 };
-const RIGHT_LINE = { xOffset: 0.02, yOffset: 0.1 };
-
-/** The spectrum's row of points, along the lower half. */
-const SPECTRUM = { xOffset: 0.02, yOffset: -0.5, height: 0.5 };
-
 /**
  * Left and right analysers on a capture, read the way the Waveform draws them: each channel's
  * waveform as a smoothed line, and the right channel's spectrum as a row of points.
- * Positions are xyz triples with x across -1…1.
+ * Positions are xyz triples with x across -1…1; where they go on the canvas is the scene's to decide.
  */
 export class StereoAnalyser {
   /** Points per line and in the spectrum. */
@@ -50,7 +43,7 @@ export class StereoAnalyser {
     this.spectrum = new Float32Array(this.points);
   }
 
-  /** Writes the latest waveform of each channel into its line. */
+  /** Writes the latest waveform of each channel into its line: y is the sample, -1…1 at full scale. */
   readLines(left: Float32Array, right: Float32Array): void {
     this.left.getFloatTimeDomainData(this.samples[0]);
     this.right.getFloatTimeDomainData(this.samples[1]);
@@ -59,21 +52,20 @@ export class StereoAnalyser {
       this.previous[1].set(this.samples[1]);
       this.primed = true;
     }
-    writeLine(this.samples[0], this.previous[0], left, LEFT_LINE);
-    writeLine(this.samples[1], this.previous[1], right, RIGHT_LINE);
+    writeLine(this.samples[0], this.previous[0], left);
+    writeLine(this.samples[1], this.previous[1], right);
   }
 
   /**
-   * Writes the right channel's spectrum (decibels mapped onto 0…1) into the points. Only the right one:
-   * the original wrote both channels into the same points, so the right one was all that ever showed.
+   * Writes the right channel's spectrum into the points: y is each bin's level, its decibels mapped onto 0…1.
+   * Only the right one: the original wrote both channels into the same points, so the right one was all that ever showed.
    */
   readSpectrum(positions: Float32Array): void {
     this.right.getFloatFrequencyData(this.spectrum);
     const count = this.spectrum.length;
     for (let i = 0; i < count; i++) {
-      const level = Math.max(0, Math.min(1, (this.spectrum[i] + 100) / 100));
-      positions[i * 3] = (i / count) * 2 - 1 + SPECTRUM.xOffset;
-      positions[i * 3 + 1] = level * SPECTRUM.height + SPECTRUM.yOffset;
+      positions[i * 3] = (i / count) * 2 - 1;
+      positions[i * 3 + 1] = Math.max(0, Math.min(1, (this.spectrum[i] + 100) / 100));
       positions[i * 3 + 2] = 0;
     }
   }
@@ -88,17 +80,12 @@ export class StereoAnalyser {
   }
 }
 
-function writeLine(
-  samples: Float32Array,
-  previous: Float32Array,
-  positions: Float32Array,
-  { xOffset, yOffset }: { xOffset: number; yOffset: number }
-): void {
+function writeLine(samples: Float32Array, previous: Float32Array, positions: Float32Array): void {
   const count = samples.length;
   for (let i = 0; i < count; i++) {
     const value = previous[i] + (samples[i] - previous[i]) * SMOOTHING;
-    positions[i * 3] = (i / count) * 2 - 1 + xOffset;
-    positions[i * 3 + 1] = value * 0.8 + yOffset;
+    positions[i * 3] = (i / count) * 2 - 1;
+    positions[i * 3 + 1] = value;
     positions[i * 3 + 2] = 0;
     previous[i] = value;
   }

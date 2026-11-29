@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { SketchControls, usePausedRef, usePlayback, useStageKeydown } from "@/components/shell/contract";
+import { SketchControls, usePaper, usePausedRef, usePlayback, useStageKeydown } from "@/components/shell/contract";
 import { Action, Actions } from "@/components/ui/action";
 import { ControlGroup, Field, Hint, Readout } from "@/components/ui/controls";
 import {
@@ -17,12 +17,13 @@ import { SliderField } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { useSavedState } from "@/hooks/useSavedState";
 import { cn } from "@/lib/utils";
-import { DEFAULT_CELL_SIZE, MAX_CELL_SIZE, MIN_CELL_SIZE, createBoard, type Board, type LifeView } from "./board";
+import { DEFAULT_CELL_SIZE, createBoard, nearestCellSize, type Board, type LifeView } from "./board";
 import { PATTERNS, transformPattern, type Pattern, type PatternCategory } from "./engine";
 
 interface LifeSettings {
   /** Generations per second while playing. */
   speed: number;
+  /** On, the board is drawn over the Paper's ruling, its cells on the squares; off, on the plain Paper. */
   grid: boolean;
   view: LifeView;
 }
@@ -66,18 +67,16 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 function savedView(view: LifeView): LifeView {
-  // Keep the centre well inside the engine's 32-bit board.
-  const coordinate = (value: number) => (Number.isFinite(value) ? clamp(value, -1e9, 1e9) : 0);
-  return {
-    x: coordinate(view.x),
-    y: coordinate(view.y),
-    cellSize: Number.isFinite(view.cellSize) ? clamp(view.cellSize, MIN_CELL_SIZE, MAX_CELL_SIZE) : DEFAULT_CELL_SIZE
-  };
+  // Whole cells, kept well inside the engine's 32-bit board.
+  const coordinate = (value: number) => (Number.isFinite(value) ? Math.round(clamp(value, -1e9, 1e9)) : 0);
+  return { x: coordinate(view.x), y: coordinate(view.y), cellSize: nearestCellSize(view.cellSize) };
 }
 
 export default function LifeSketch() {
-  const [settings, setSettings] = useSavedState("life", DEFAULTS, 1);
+  // Version 2: the view is pinned to the Paper's ruling in whole cells, and the grid is the Paper's, not the board's.
+  const [settings, setSettings] = useSavedState("life", DEFAULTS, 2);
   const { paused, setPaused } = usePlayback();
+  const paper = usePaper();
   const pausedRef = usePausedRef();
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -86,7 +85,7 @@ export default function LifeSketch() {
 
   const speed = clamp(Math.round(settings.speed), MIN_SPEED, MAX_SPEED);
   // What the board is built with. Later changes reach it through its handle, never by rebuilding it.
-  const [start] = useState(() => ({ view: savedView(settings.view), speed, grid: settings.grid }));
+  const [start] = useState(() => ({ view: savedView(settings.view), speed, grid: settings.grid, paper }));
   const [generation, setGeneration] = useState(0);
   const [population, setPopulation] = useState(0);
   const [zoom, setZoom] = useState(start.view.cellSize);
@@ -107,6 +106,7 @@ export default function LifeSketch() {
       view: start.view,
       speed: start.speed,
       grid: start.grid,
+      paper: start.paper,
       isRunning: () => !pausedRef.current,
       onStats: (nextGeneration, nextPopulation) => {
         setGeneration(nextGeneration);
@@ -130,6 +130,10 @@ export default function LifeSketch() {
   useEffect(() => {
     boardRef.current?.setGrid(settings.grid);
   }, [settings.grid]);
+
+  useEffect(() => {
+    boardRef.current?.setPaper(paper);
+  }, [paper]);
 
   useEffect(() => {
     boardRef.current?.setStamp(turnedPattern);
@@ -183,7 +187,7 @@ export default function LifeSketch() {
       <canvas
         ref={canvasRef}
         className={cn(
-          "absolute inset-0 block h-full w-full touch-none select-none",
+          "absolute inset-0 block touch-none select-none",
           stamp ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing"
         )}
       />
@@ -191,7 +195,7 @@ export default function LifeSketch() {
         <ControlGroup>
           <Readout label="generation">{generation.toLocaleString("en")}</Readout>
           <Readout label="population">{population.toLocaleString("en")}</Readout>
-          <Readout label="zoom">{zoom.toFixed(1)} px/cell</Readout>
+          <Readout label="zoom">{zoom} px/cell</Readout>
         </ControlGroup>
         <ControlGroup>
           <SliderField
@@ -208,7 +212,7 @@ export default function LifeSketch() {
             <Action onClick={step}>step</Action>
             <Action onClick={clear}>clear</Action>
             <Action onClick={randomize}>random</Action>
-            <Action onClick={recenter}>center</Action>
+            <Action onClick={recenter}>centre</Action>
           </Actions>
         </ControlGroup>
         <ControlGroup>
@@ -252,13 +256,15 @@ export default function LifeSketch() {
         <ControlGroup>
           {stamp ? (
             <>
-              <Hint>click stamps the pattern · drag pans · wheel zooms</Hint>
+              <Hint>click to stamp the pattern · drag to pan · scroll to zoom</Hint>
               <Hint>keys: r turn · shift+r turn back · f flip · esc cancel · space play/pause · s step</Hint>
             </>
           ) : (
             <>
-              <Hint>click toggles a cell · drag pans · shift+drag paints · shift+right-drag erases · wheel zooms</Hint>
-              <Hint>keys: space play/pause · s step · c clear · r random · home center</Hint>
+              <Hint>
+                click to toggle a cell · drag to pan · scroll to zoom · shift-drag to paint · shift-right-drag to erase
+              </Hint>
+              <Hint>keys: space play/pause · s step · c clear · r random · home centre</Hint>
             </>
           )}
         </ControlGroup>

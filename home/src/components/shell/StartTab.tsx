@@ -2,7 +2,8 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect } from "react";
-import { ALL_TABS, FIRST_VISIT_SLUG } from "@/constants/sketches";
+import { ALL_TABS } from "@/constants/sheets";
+import { FIRST_VISIT_SLUG } from "@/constants/sketches";
 import { browserStorage } from "@/lib/saved-state";
 import { startTab } from "@/lib/start-tab";
 

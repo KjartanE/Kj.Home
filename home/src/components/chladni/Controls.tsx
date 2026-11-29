@@ -1,9 +1,12 @@
 "use client";
 
+import { usePaper } from "@/components/shell/contract";
 import { ColorField } from "@/components/ui/color-field";
-import { ControlGroup } from "@/components/ui/controls";
+import { ControlGroup, Hint } from "@/components/ui/controls";
 import { SliderField } from "@/components/ui/slider";
-import type { PlateSettings } from "./Plate";
+import { Switch } from "@/components/ui/switch";
+import { onPaper } from "@/lib/paper";
+import { LINE, MODE, type PlateSettings } from "./Plate";
 
 interface ControlsProps {
   settings: PlateSettings;
@@ -11,15 +14,15 @@ interface ControlsProps {
 }
 
 const oneDecimal = (value: number) => value.toFixed(1);
-const twoDecimals = (value: number) => value.toFixed(2);
 
-/** The plate's modes and amplitudes, then the ink for each side of the vibration. */
+/** The plate's modes and amplitudes, then the ink its nodal lines are drawn in. */
 export function Controls({ settings, onChange }: ControlsProps) {
+  const paper = usePaper();
   return (
     <>
       <ControlGroup title="plate">
-        <SliderField label="n" value={settings.n} min={0} max={100} onChange={(n) => onChange({ n })} />
-        <SliderField label="m" value={settings.m} min={0} max={100} onChange={(m) => onChange({ m })} />
+        <SliderField label="n" value={settings.n} {...MODE} onChange={(n) => onChange({ n })} />
+        <SliderField label="m" value={settings.m} {...MODE} onChange={(m) => onChange({ m })} />
         <SliderField
           label="a"
           value={settings.a}
@@ -38,28 +41,18 @@ export function Controls({ settings, onChange }: ControlsProps) {
           format={oneDecimal}
           onChange={(b) => onChange({ b })}
         />
+        {/* What the four letters are, on a plate π wide: lines are inked where it doesn't move. Written without π,
+            which the Rail's font doesn't have. */}
+        <Hint>
+          a·sin(nx)·sin(my)
+          <br />+ b·sin(mx)·sin(ny) = 0
+        </Hint>
       </ControlGroup>
       <ControlGroup title="ink">
-        <ColorField label="colour 1" value={settings.colourOne} onChange={(colourOne) => onChange({ colourOne })} />
-        <SliderField
-          label="opacity 1"
-          value={settings.opacityOne}
-          min={0}
-          max={1}
-          step={0.01}
-          format={twoDecimals}
-          onChange={(opacityOne) => onChange({ opacityOne })}
-        />
-        <ColorField label="colour 2" value={settings.colourTwo} onChange={(colourTwo) => onChange({ colourTwo })} />
-        <SliderField
-          label="opacity 2"
-          value={settings.opacityTwo}
-          min={0}
-          max={1}
-          step={0.01}
-          format={twoDecimals}
-          onChange={(opacityTwo) => onChange({ opacityTwo })}
-        />
+        <ColorField label="line" value={onPaper(settings.line, LINE, paper)} onChange={(line) => onChange({ line })} />
+        <Switch checked={settings.grid} onCheckedChange={(grid) => onChange({ grid })}>
+          grid
+        </Switch>
       </ControlGroup>
     </>
   );

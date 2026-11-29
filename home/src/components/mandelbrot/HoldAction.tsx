@@ -8,11 +8,21 @@ const REPEAT_MS = 50;
 
 /**
  * An Action that repeats while it is held, like a key: one step on press, then a step every
- * 50 ms after a short wait. Enter and Space take one step each.
+ * 50 ms after a short wait. Enter and Space take one step each. Each step says whether Shift was
+ * held when it was pressed.
  */
-export function HoldAction({ label, onStep, children }: { label: string; onStep: () => void; children: ReactNode }) {
+export function HoldAction({
+  label,
+  onStep,
+  children
+}: {
+  label: string;
+  onStep: (shift: boolean) => void;
+  children: ReactNode;
+}) {
   const [held, setHeld] = useState(false);
   const step = useRef(onStep);
+  const shift = useRef(false);
 
   useEffect(() => {
     step.current = onStep;
@@ -21,7 +31,7 @@ export function HoldAction({ label, onStep, children }: { label: string; onStep:
   useEffect(() => {
     if (!held) return;
     let timer = setTimeout(function repeat() {
-      step.current();
+      step.current(shift.current);
       timer = setTimeout(repeat, REPEAT_MS);
     }, HOLD_DELAY_MS);
     return () => clearTimeout(timer);
@@ -33,7 +43,8 @@ export function HoldAction({ label, onStep, children }: { label: string; onStep:
       className="touch-manipulation select-none"
       onPointerDown={(event) => {
         if (event.button !== 0) return;
-        onStep();
+        shift.current = event.shiftKey;
+        onStep(event.shiftKey);
         setHeld(true);
       }}
       onPointerUp={() => setHeld(false)}
@@ -41,7 +52,7 @@ export function HoldAction({ label, onStep, children }: { label: string; onStep:
       onPointerCancel={() => setHeld(false)}
       onClick={(event) => {
         // A pointer press already stepped on pointerdown; keyboard activation arrives with no pointer.
-        if (event.detail === 0) onStep();
+        if (event.detail === 0) onStep(event.shiftKey);
       }}>
       {children}
     </Action>

@@ -19,13 +19,10 @@ const AccordionTrigger = React.forwardRef<
   React.ElementRef<typeof AccordionPrimitive.Trigger>,
   React.ComponentPropsWithoutRef<typeof AccordionPrimitive.Trigger>
 >(({ className, children, ...props }, ref) => (
-  <AccordionPrimitive.Header className="flex">
+  <AccordionPrimitive.Header className="flex snap-start">
     <AccordionPrimitive.Trigger
       ref={ref}
-      className={cn(
-        "group flex flex-1 cursor-pointer items-baseline gap-[1ch] pt-3 pb-1 text-left text-ink",
-        className
-      )}
+      className={cn("group flex flex-1 cursor-pointer items-baseline gap-[1ch] pt-6 text-left text-ink", className)}
       {...props}>
       <span aria-hidden="true" className="group-data-[state=open]:hidden">
         ▸
@@ -44,7 +41,7 @@ const AccordionContent = React.forwardRef<
   React.ComponentPropsWithoutRef<typeof AccordionPrimitive.Content>
 >(({ className, children, ...props }, ref) => (
   <AccordionPrimitive.Content ref={ref} {...props}>
-    <div className={cn("space-y-1.5 pb-1", className)}>{children}</div>
+    <div className={cn("*:snap-start", className)}>{children}</div>
   </AccordionPrimitive.Content>
 ));
 AccordionContent.displayName = AccordionPrimitive.Content.displayName;

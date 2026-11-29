@@ -1,7 +1,13 @@
-import { BLA_TEX_H, BLA_TEX_W, MAX_ITER, ORBIT_TEX_H, ORBIT_TEX_W } from "./computeOrbit";
+import { BLA_TEX_WIDTH, MAX_BLA_LEVELS } from "./bla";
+import { BULB_TERMS, CARDIOID_TERMS, INTERIOR_MARGIN, INTERIOR_UNIFORMS, MINIBROT_MARGIN } from "./interior";
+import { NEAR_ZERO_LOG2, PLAIN_MIN_LOG2 } from "./perturb";
 
-/** A full-view quad: vUv runs 0..1 across the canvas, whatever its shape (the `aspect` uniform handles that). */
-export const vertexShader = `
+/** Orbit and BLA textures are 4096 texels wide: index i sits at (i & 4095, i >> 12). */
+export const TEX_WIDTH = BLA_TEX_WIDTH;
+const TEX_SHIFT = Math.log2(TEX_WIDTH);
+
+/** A full-view quad: vUv runs 0..1 across the canvas, whatever its shape (the `uAspect` uniform handles that). */
+export const vertexShader = /* glsl */ `
   varying vec2 vUv;
   void main() {
     vUv = uv;
@@ -9,440 +15,320 @@ export const vertexShader = `
   }
 `;
 
+function monomials(offset: number, terms: readonly (readonly [number, number])[]): string {
+  return terms
+    .map(([i, j], k) => {
+      const x = i === 0 ? "1.0" : Array(i).fill("d.x").join(" * ");
+      const y = j === 0 ? "1.0" : Array(j).fill("d.y").join(" * ");
+      return `term = uInterior[${offset + k}] * (${x}) * (${y}); value += term; magnitude += abs(term);`;
+    })
+    .join("\n      ");
+}
+
 /**
- * Perturbation Mandelbrot Shader with QS arithmetic.
+ * Perturbation with rescaling, rebasing and bivariate linear approximation, in float32.
+ * `perturb.ts` is this shader step for step (tests check it against exact iteration); keep them in sync.
  *
- * Reference orbit Z_n is precomputed on CPU (DD precision) and uploaded as
- * two ORBIT_TEX_W × ORBIT_TEX_H RGBA float32 textures (real and imaginary QS
- * components), giving up to MAX_ITER orbit entries. The GPU computes the perturbation
- * ε_{n+1} = (2·Z_n + ε_n)·ε_n + δc, where δc = pixel_c − orbit_center (QS).
- *
- * Glitch handling: Pauldelbrot's criterion (|Z_n+ε_n|² < γ²·|ε_n|²) marks
- * pixels where the perturbation linearization has broken down; those drop
- * out of perturbation into the direct-QS fallback with their last valid
- * (Z_i, ε_i) pair — no multi-reference needed at the precisions we can
- * reach with QS alone.
+ * The reference orbit Z (computed exactly on the CPU) arrives as (mantissa, exponent) per iteration.
+ * A pixel tracks its difference from it as z = 2^s·w and its offset from the reference as δc = 2^E·d,
+ * so nothing ever leaves float32's range however deep the view is.
  */
-export const fragmentShader = `
-  #ifdef GL_FRAGMENT_PRECISION_HIGH
+export const fragmentShader = /* glsl */ `
   precision highp float;
-  #else
-  precision mediump float;
-  #endif
+  precision highp int;
+  precision highp sampler2D;
 
   varying vec2 vUv;
+  out highp vec4 fragColor;
 
-  // View center as QS
-  uniform vec2  center0;
-  uniform vec2  center1;
-  uniform vec2  center2;
-  uniform vec2  center3;
-  uniform float scaleHi;
-  uniform float scaleLo;
-  uniform float aspect;
-  uniform float zoom;
-  uniform float maxIterations;
-  uniform float iterationScale;
-  uniform float iterationFloor;
-  // Debug: when > 0.5, output per-branch diagnostic colours instead of the
-  // normal Mandelbrot palette. Toggled from the Rail or with the D key.
-  uniform float debugMode;
-  // BLA validity loosening. Strict BLA checks |ε|² < rSq. Multiplying rSq
-  // by this factor lets BLA fire more aggressively; post-skip escape and
-  // Pauldelbrot glitch detection catch the wrong ones. 1 = original, ~100
-  // = commonly acceptable, ~1000 = very loose.
-  uniform float blaRelaxFactor;
+  uniform sampler2D uOrbit;   // RGBA32F per iteration: (mantissa.re, mantissa.im, exponent, 0)
+  uniform int uOrbitLen;
+  uniform sampler2D uBlaA;    // RGBA32F per entry: (Â.re, Â.im, a, log2 r)
+  uniform sampler2D uBlaB;    // RGBA32F per entry: (B̂.re, B̂.im, b, 0)
+  uniform int uBlaLevels;
+  uniform int uBlaStart[${MAX_BLA_LEVELS + 1}];
+  uniform int uBlaCount[${MAX_BLA_LEVELS + 1}];
+  uniform float uBlaMaxLog2R[${MAX_BLA_LEVELS + 1}];
+  uniform float uBlaMaxLog2RAll;
+  uniform float uBlaPlainR2;  // (2^uBlaMaxLog2RAll)², or 0 when no radius reaches plain-float range
+  uniform float uBlaLog2CMax;
+  uniform vec4 uUvRect;       // the part of the view this draw covers: (x, y, width, height) in 0…1
+  uniform vec2 uD0;           // (view centre − reference)·2^−E
+  uniform float uDScale;      // (2 / zoom)·2^−E
+  uniform float uAspect;
+  uniform int uE;
+  uniform int uMaxIter;
+  uniform float uInterior[${INTERIOR_UNIFORMS}];
+  uniform int uMiniShape;     // 0: no reference minibrot, 1: cardioid, 2: disk (satellite bulb)
+  uniform vec2 uMiniInv;      // 1/size: c′ = (d · uMiniInv)·2^(E + uMiniExp)
+  uniform int uMiniExp;
+  uniform vec3 uPaper;        // the Paper, as sRGB: points inside the set are drawn in it
 
-  // Orbit data
-  uniform sampler2D orbitRe;
-  uniform sampler2D orbitIm;
-  uniform vec2  orbitCenter0;
-  uniform vec2  orbitCenter1;
-  uniform vec2  orbitCenter2;
-  uniform vec2  orbitCenter3;
-  uniform float orbitLength;
-
-  // BLA tables: DS coefficients — blaAB carries the hi float32 limb of
-  // (A.re, A.im, B.re, B.im), blaABLo carries the lo limb. rSq lives in
-  // blaR.r. Per-level row offsets / entry counts come from uniforms.
-  uniform sampler2D blaAB;
-  uniform sampler2D blaABLo;
-  uniform sampler2D blaR;
-  uniform float     blaRowOffsets[8];
-  uniform float     blaNumEntries[8];
-
-  // Pauldelbrot glitch tolerance, squared. γ² = 1e-6 → γ = 1e-3.
-  const float GLITCH_TOL_SQ = 1e-6;
-  // Points inside the set (and the cardioid / bulb early exits) are white.
-  const vec3  BACKGROUND_COLOR = vec3(1.0);
-  // Orbit / BLA texture geometry — constants inlined from JS via template
-  // literal so they stay in sync with the DataTexture dimensions.
-  const float ORBIT_TEX_W = ${ORBIT_TEX_W}.0;
-  const float ORBIT_TEX_H = ${ORBIT_TEX_H}.0;
-  const float BLA_TEX_W = ${BLA_TEX_W}.0;
-  const float BLA_TEX_H = ${BLA_TEX_H}.0;
-  const int   BLA_MAX_LEVELS = 8;
-  // Shader-level ceiling for dynamic loops. Matches MAX_ITER.
-  const float MAX_ITER_CONST = ${MAX_ITER}.0;
-  // Outer loop cap for the BLA-driven iteration: in the worst case (all
-  // BLAs reject) it degenerates to one step per pass, so we still need
-  // the full MAX_ITER ceiling. In practice average step size is large.
-  const int   BLA_OUTER_MAX = ${MAX_ITER};
-
-  // ── Float32 error-free transforms ───────────────────────────────────
-  vec2 two_sum(float a, float b) {
-    float s = a + b; float v = s - a;
-    return vec2(s, (a - (s - v)) + (b - v));
+  // Exactly 2^k, built from bits: 0 below 2^-126, clamped at 2^127.
+  float pow2i(int k) {
+    if (k < -126) return 0.0;
+    return intBitsToFloat((min(k, 127) + 127) << 23);
   }
 
-  vec2 vkd_split(float a) {
-    float t = 4097.0 * a; float hi = t - (t - a);
-    return vec2(hi, a - hi);
+  // floor(log2 x) for normal x > 0.
+  int expOf(float x) {
+    return ((floatBitsToInt(x) >> 23) & 0xff) - 127;
   }
 
-  vec2 two_product(float a, float b) {
-    float p = a * b; vec2 sa = vkd_split(a); vec2 sb = vkd_split(b);
-    return vec2(p, ((sa.x*sb.x - p) + sa.x*sb.y + sa.y*sb.x) + sa.y*sb.y);
+  void renormalise(inout vec2 w, inout int s) {
+    float big = max(abs(w.x), abs(w.y));
+    if (big == 0.0) return;
+    int k = expOf(big);
+    w *= pow2i(-k);
+    s += k;
   }
 
-  // ── DS multiply (for ndc x scale) ──────────────────────────────────
-  vec2 ds_mul(vec2 a, vec2 b) {
-    vec2 p = two_product(a.x, b.x);
-    return two_sum(p.x, p.y + a.x*b.y + a.y*b.x);
+  vec2 cmul(vec2 a, vec2 b) { return vec2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
+  vec2 csqr(vec2 a) { return vec2(a.x * a.x - a.y * a.y, 2.0 * a.x * a.y); }
+  ivec2 texel(int i) { return ivec2(i & ${TEX_WIDTH - 1}, i >> ${TEX_SHIFT}); }
+
+  // Main cardioid or period-2 bulb, from their exact expansions about the reference.
+  bool insideMainComponents(vec2 d) {
+    float term;
+    float value = 0.0;
+    float magnitude = 0.0;
+    ${monomials(0, CARDIOID_TERMS)}
+    if (value < -${INTERIOR_MARGIN} * magnitude) return true;
+    value = 0.0;
+    magnitude = 0.0;
+    ${monomials(CARDIOID_TERMS.length, BULB_TERMS)}
+    return value < -${INTERIOR_MARGIN} * magnitude;
   }
 
-  // ── QS arithmetic ──────────────────────────────────────────────────
-  vec4 qs_renorm(float c0, float c1, float c2, float c3) {
-    vec2 t;
-    t = two_sum(c2, c3); c2 = t.x; c3 = t.y;
-    t = two_sum(c1, c2); c1 = t.x; c2 = t.y;
-    t = two_sum(c0, c1); c0 = t.x; c1 = t.y;
-    t = two_sum(c0, c1); c0 = t.x; c1 = t.y;
-    t = two_sum(c1, c2); c1 = t.x; c2 = t.y;
-    t = two_sum(c2, c3); c2 = t.x; c3 = t.y;
-    return vec4(c0, c1, c2, c3);
+  // Inside the reference minibrot, tested in its own coordinates c′ = δc/size, shrunk by a margin.
+  bool insideMinibrot(vec2 d) {
+    if (uMiniShape == 0) return false;
+    int k = uE + uMiniExp;
+    if (k > 60) return false;
+    vec2 c = cmul(d, uMiniInv) * (pow2i(k) * ${MINIBROT_MARGIN});
+    if (uMiniShape == 2) return dot(c, c) < 0.25;
+    float u = c.x - 0.25;
+    float q = u * u + c.y * c.y;
+    if (q * (q + u) < 0.25 * c.y * c.y) return true;
+    vec2 v = vec2(c.x / ${MINIBROT_MARGIN} + 1.0, c.y / ${MINIBROT_MARGIN});
+    return dot(v, v) < ${0.0625 / (MINIBROT_MARGIN * MINIBROT_MARGIN)};
   }
 
-  vec4 qs_add(vec4 a, vec4 b) {
-    vec2 t0 = two_sum(a.x, b.x);
-    vec2 t1 = two_sum(a.y, b.y);
-    vec2 t2 = two_sum(a.z, b.z);
-    float s3 = a.w + b.w;
-    vec2 u1 = two_sum(t1.x, t0.y);
-    vec2 u2 = two_sum(t2.x, u1.y + t1.y);
-    s3 += u2.y + t2.y;
-    return qs_renorm(t0.x, u1.x, u2.x, s3);
+  // Escape test, then rebase test (Zhuoran: rebase when |Z + z| < |z|), at the current m. True once
+  // escaped. A rebase sets m = 0 and Z = Z_0 = 0, and switches z between plain and rescaled as needed.
+  bool checkPixel(inout vec4 Z, inout bool plain, inout vec2 zp, inout vec2 w, inout int s, inout int m, out float zf2) {
+    if (plain) {
+      vec2 zf = Z.xy * pow2i(int(Z.z)) + zp;
+      zf2 = dot(zf, zf);
+      if (zf2 > 4.0) return true;
+      if (zf2 < dot(zp, zp) || m >= uOrbitLen - 1) {
+        zp = zf;
+        m = 0;
+        Z = vec4(0.0);
+        if (zf2 < ${2 ** (2 * PLAIN_MIN_LOG2)}) {
+          w = zp;
+          s = 0;
+          renormalise(w, s);
+          plain = false;
+        }
+      }
+      return false;
+    }
+    int ze = int(Z.z);
+    vec2 zf = Z.xy * pow2i(ze) + w * pow2i(s);
+    zf2 = dot(zf, zf);
+    if (zf2 > 4.0) return true;
+    // Compared in a frame both fit, 2^e with e = max(ze, s), so it works at any exponent.
+    bool hasZ = Z.x != 0.0 || Z.y != 0.0;
+    int e = hasZ ? max(ze, s) : s;
+    vec2 wz = w * pow2i(s - e);
+    vec2 u = (hasZ ? Z.xy * pow2i(ze - e) : vec2(0.0)) + wz;
+    if (dot(u, u) < dot(wz, wz) || m >= uOrbitLen - 1) {
+      w = u;
+      s = e;
+      renormalise(w, s);
+      m = 0;
+      Z = vec4(0.0);
+      if (s >= ${PLAIN_MIN_LOG2}) {
+        zp = w * pow2i(s);
+        plain = true;
+      }
+    }
+    return false;
   }
 
-  vec4 qs_sub(vec4 a, vec4 b) {
-    return qs_add(a, -b);
-  }
-
-  vec4 qs_mul(vec4 a, vec4 b) {
-    vec2 p0 = two_product(a.x, b.x);
-    vec2 p1 = two_product(a.x, b.y);
-    vec2 p2 = two_product(a.y, b.x);
-    vec2 s1 = two_sum(p1.x, p2.x);
-    vec2 s2 = two_sum(s1.x, p0.y);
-    float e1 = s2.y + s1.y + p1.y + p2.y;
-    vec2 p3 = two_product(a.x, b.z);
-    vec2 p4 = two_product(a.y, b.y);
-    vec2 p5 = two_product(a.z, b.x);
-    vec2 s3 = two_sum(p3.x, p4.x);
-    vec2 s4 = two_sum(s3.x, p5.x);
-    vec2 s5 = two_sum(s4.x, e1);
-    float e2 = s5.y + s4.y + s3.y + p3.y + p4.y + p5.y;
-    float c3 = a.x*b.w + a.y*b.z + a.z*b.y + a.w*b.x + e2;
-    return qs_renorm(p0.x, s2.x, s5.x, c3);
-  }
-
-  vec4 qs_sqr(vec4 a) {
-    vec2 p0 = two_product(a.x, a.x);
-    vec2 p1 = two_product(a.x, a.y);
-    float d1_hi = p1.x + p1.x;
-    float d1_lo = p1.y + p1.y;
-    vec2 u1 = two_sum(d1_hi, p0.y);
-    float e1 = u1.y + d1_lo;
-    vec2 p3 = two_product(a.x, a.z);
-    vec2 p4 = two_product(a.y, a.y);
-    float c2 = p3.x + p3.x + p4.x + e1;
-    float e2 = p3.y + p3.y + p4.y;
-    float c3 = 2.0*(a.x*a.w + a.y*a.z) + e2;
-    return qs_renorm(p0.x, u1.x, c2, c3);
-  }
-
-  // Map 1D iteration index → 2D texel center. i is exact up to 2^24, so
-  // the 65 536-cap is safely inside highp float's integer range.
-  vec2 orbitTexCoord(float i) {
-    float col = mod(i, ORBIT_TEX_W);
-    float row = floor(i / ORBIT_TEX_W);
-    return vec2((col + 0.5) / ORBIT_TEX_W, (row + 0.5) / ORBIT_TEX_H);
-  }
-
-  // BLA entry lookup. rowOffset is the starting row for this level (from
-  // uniform blaRowOffsets), e is the entry index within the level.
-  vec2 blaTexCoord(float rowOffset, float e) {
-    float col = mod(e, BLA_TEX_W);
-    float row = rowOffset + floor(e / BLA_TEX_W);
-    return vec2((col + 0.5) / BLA_TEX_W, (row + 0.5) / BLA_TEX_H);
-  }
-
-  // ── Color ──────────────────────────────────────────────────────────
   vec3 hsv2rgb(vec3 c) {
-    vec4 K = vec4(1.0, 2.0/3.0, 1.0/3.0, 3.0);
+    vec4 K = vec4(1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);
     vec3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www);
     return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);
   }
 
   void main() {
-    vec2 ndc = vUv * 2.0 - 1.0;
+    vec2 ndc = (uUvRect.xy + vUv * uUvRect.zw) * 2.0 - 1.0;
+    vec2 d = uD0 + vec2(ndc.x, ndc.y / uAspect) * uDScale;
 
-    // Pixel c = view center + DS offset
-    vec2 scale = vec2(scaleHi, scaleLo);
-    vec2 off_re = ds_mul(vec2(ndc.x, 0.0), scale);
-    vec2 off_im = ds_mul(vec2(ndc.y / aspect, 0.0), scale);
-
-    vec4 cr = qs_add(
-      vec4(center0.x, center1.x, center2.x, center3.x),
-      vec4(off_re.x, off_re.y, 0.0, 0.0)
-    );
-    vec4 ci = qs_add(
-      vec4(center0.y, center1.y, center2.y, center3.y),
-      vec4(off_im.x, off_im.y, 0.0, 0.0)
-    );
-
-    // dynamicIterations ≈ iterationScale·log2(zoom) + floor, capped at maxIterations
-    float log2Zoom = log2(max(zoom, 1.0));
-    float dynamicIterations = clamp(
-      iterationScale * log2Zoom + iterationFloor,
-      iterationFloor,
-      maxIterations
-    );
-    // Reserve the last orbit slot so Z_{perturbIterations} is always in the
-    // texture for the direct-QS fallback handoff.
-    float perturbIterations = min(dynamicIterations, max(orbitLength - 1.0, 0.0));
-
-    // Cardioid / period-2 bulb early exit (float32 sufficient)
-    float cx = cr.x + cr.y;
-    float cy = ci.x + ci.y;
-    float q  = (cx - 0.25) * (cx - 0.25) + cy * cy;
-    if (q * (q + (cx - 0.25)) < 0.25 * cy * cy) {
-      gl_FragColor = vec4(BACKGROUND_COLOR, 1.0); return;
-    }
-    if ((cx + 1.0) * (cx + 1.0) + cy * cy < 0.0625) {
-      gl_FragColor = vec4(BACKGROUND_COLOR, 1.0); return;
-    }
-
-    // dc = c - orbitCenter (perturbation offset)
-    vec4 ocr = vec4(orbitCenter0.x, orbitCenter1.x, orbitCenter2.x, orbitCenter3.x);
-    vec4 oci = vec4(orbitCenter0.y, orbitCenter1.y, orbitCenter2.y, orbitCenter3.y);
-    vec4 dcr = qs_sub(cr, ocr);
-    vec4 dci = qs_sub(ci, oci);
-
-    // ── Phase 1: BLA-accelerated perturbation ────────────────────────
-    // Outer loop runs over "actions" (either a BLA skip of 2^level steps
-    // or a single perturbation step), not raw iterations. At each action
-    // we first test escape / glitch at (Z_iter, ε_iter), then look for
-    // the highest-level BLA whose validity radius admits the current ε.
-    // If BLA's post-skip state would be past escape, we revert and fall
-    // back to a single step so the escape iteration count stays accurate.
-    vec4 eps_re = vec4(0.0);
-    vec4 eps_im = vec4(0.0);
-    float iter = 0.0;
-    float lastIter = perturbIterations;
-    float esc_re = 0.0;
-    float esc_im = 0.0;
-    bool escaped = false;
-    bool glitched = false;
-    // Debug counters: shader-side view of which paths the pixel took.
-    bool tookDirectQS = false;
-    float blaIters = 0.0;
-
-    for (int k = 0; k < BLA_OUTER_MAX; k++) {
-      if (iter >= perturbIterations) { lastIter = iter; break; }
-
-      vec2 tc = orbitTexCoord(iter);
-      vec4 Zn_re = texture2D(orbitRe, tc);
-      vec4 Zn_im = texture2D(orbitIm, tc);
-
-      float eps_re_f = eps_re.x + eps_re.y;
-      float eps_im_f = eps_im.x + eps_im.y;
-      float eps_r2 = eps_re_f * eps_re_f + eps_im_f * eps_im_f;
-
-      float full_re = Zn_re.x + Zn_re.y + eps_re.x + eps_re.y;
-      float full_im = Zn_im.x + Zn_im.y + eps_im.x + eps_im.y;
-      float r2 = full_re * full_re + full_im * full_im;
-
-      if (r2 > 4.0) {
-        lastIter = iter;
-        esc_re = full_re;
-        esc_im = full_im;
-        escaped = true;
-        break;
-      }
-
-      if (iter > 4.0 && r2 < GLITCH_TOL_SQ * eps_r2) {
-        lastIter = iter;
-        glitched = true;
-        break;
-      }
-
-      // BLA search: highest level whose alignment, range, entry existence,
-      // and validity radius admit the current |ε|². We intentionally DON'T
-      // include a B·δc term here — the debug palette showed it was too
-      // conservative at moderate zoom, blocking BLA from firing essentially
-      // everywhere. The post-skip escape check + Pauldelbrot glitch
-      // detection catch any bad skip; a wrongly-accepted BLA just costs
-      // one extra round-trip, not incorrect output.
-      float chosenStep = 0.0;
-      vec4  chosenABHi = vec4(0.0);
-      vec4  chosenABLo = vec4(0.0);
-      for (int l = BLA_MAX_LEVELS - 1; l >= 1; l--) {
-        float stepL = exp2(float(l));
-        if (mod(iter, stepL) > 0.5) continue;
-        if (iter + stepL > perturbIterations + 0.5) continue;
-        float e = iter / stepL;
-        if (e >= blaNumEntries[l]) continue;
-
-        vec2 tcl = blaTexCoord(blaRowOffsets[l], e);
-        float rSq = texture2D(blaR, tcl).r;
-        if (rSq <= 0.0) continue;
-
-        if (eps_r2 < rSq * blaRelaxFactor) {
-          chosenStep = stepL;
-          chosenABHi = texture2D(blaAB, tcl);
-          chosenABLo = texture2D(blaABLo, tcl);
-          break;
-        }
-      }
-
-      if (chosenStep > 0.5) {
-        // Speculative BLA skip: ε ← A·ε + B·δc. Coefficients are stored as
-        // DS pairs (hi, lo); promote to QS with zeros in the upper limbs
-        // so the existing qs_mul gives full DS-precision arithmetic.
-        vec4 eps_re_save = eps_re;
-        vec4 eps_im_save = eps_im;
-
-        vec4 A_re = vec4(chosenABHi.x, chosenABLo.x, 0.0, 0.0);
-        vec4 A_im = vec4(chosenABHi.y, chosenABLo.y, 0.0, 0.0);
-        vec4 B_re = vec4(chosenABHi.z, chosenABLo.z, 0.0, 0.0);
-        vec4 B_im = vec4(chosenABHi.w, chosenABLo.w, 0.0, 0.0);
-
-        vec4 Ae_re = qs_sub(qs_mul(A_re, eps_re), qs_mul(A_im, eps_im));
-        vec4 Ae_im = qs_add(qs_mul(A_re, eps_im), qs_mul(A_im, eps_re));
-        vec4 Bdc_re = qs_sub(qs_mul(B_re, dcr), qs_mul(B_im, dci));
-        vec4 Bdc_im = qs_add(qs_mul(B_re, dci), qs_mul(B_im, dcr));
-        eps_re = qs_add(Ae_re, Bdc_re);
-        eps_im = qs_add(Ae_im, Bdc_im);
-
-        float post_iter = iter + chosenStep;
-        vec2 post_tc = orbitTexCoord(post_iter);
-        vec4 pZ_re = texture2D(orbitRe, post_tc);
-        vec4 pZ_im = texture2D(orbitIm, post_tc);
-        float pf_re = pZ_re.x + pZ_re.y + eps_re.x + eps_re.y;
-        float pf_im = pZ_im.x + pZ_im.y + eps_im.x + eps_im.y;
-        float pr2 = pf_re * pf_re + pf_im * pf_im;
-
-        if (pr2 > 4.0) {
-          // Escape happened somewhere inside the skip — revert and let
-          // the single-step path below advance one iteration at a time
-          // until the escape lands on a specific iter for smooth coloring.
-          eps_re = eps_re_save;
-          eps_im = eps_im_save;
-        } else {
-          blaIters += chosenStep;
-          iter = post_iter;
-          continue;
-        }
-      }
-
-      // Single-step perturbation: ε_{n+1} = (2·Z_n + ε_n)·ε_n + δc.
-      vec4 a_re = qs_add(Zn_re + Zn_re, eps_re);
-      vec4 a_im = qs_add(Zn_im + Zn_im, eps_im);
-      vec4 new_re = qs_add(qs_sub(qs_mul(a_re, eps_re), qs_mul(a_im, eps_im)), dcr);
-      vec4 new_im = qs_add(qs_add(qs_mul(a_re, eps_im), qs_mul(a_im, eps_re)), dci);
-      eps_re = new_re;
-      eps_im = new_im;
-      iter += 1.0;
-    }
-
-    // ── Phase 2: Direct QS fallback for glitched or orbit-exhausted pixels ──
-    // On entry, (Z_{lastIter}, ε_{lastIter}) are a consistent pair, so we
-    // reconstruct z = Z + ε and continue the plain z←z²+c iteration at
-    // full QS precision. Slower per-step but correct where perturbation
-    // broke down.
-    if (!escaped && lastIter < dynamicIterations) {
-      tookDirectQS = true;
-      vec2 tc = orbitTexCoord(lastIter);
-      vec4 Zlast_re = texture2D(orbitRe, tc);
-      vec4 Zlast_im = texture2D(orbitIm, tc);
-      vec4 zr = qs_add(Zlast_re, eps_re);
-      vec4 zi = qs_add(Zlast_im, eps_im);
-
-      for (float i = 0.0; i < MAX_ITER_CONST; i++) {
-        float iter = lastIter + i;
-        if (iter >= dynamicIterations) break;
-
-        vec4 zr2 = qs_sqr(zr);
-        vec4 zi2 = qs_sqr(zi);
-        vec4 zri = qs_mul(zr, zi);
-        zr = qs_add(qs_sub(zr2, zi2), cr);
-        zi = qs_add(zri + zri, ci);
-
-        float zr_f = zr.x + zr.y;
-        float zi_f = zi.x + zi.y;
-        float r2 = zr_f * zr_f + zi_f * zi_f;
-        if (r2 > 4.0) {
-          lastIter = iter;
-          esc_re = zr_f;
-          esc_im = zi_f;
-          escaped = true;
-          break;
-        }
-      }
-    }
-
-    if (debugMode > 0.5) {
-      // Per-branch diagnostic palette:
-      //   RED      = hit iteration ceiling (treated as interior)
-      //   GREEN    = escaped via pure perturbation + BLA (clean path)
-      //   BLUE     = escaped via direct-QS fallback (glitch recovery)
-      //   MAGENTA  = glitched and never escaped even in fallback
-      //   CYAN     = BLA-dominated clean escape (most iters came from skips)
-      // Value is modulated by iter fraction so depth is visible.
-      float depth = clamp(lastIter / max(dynamicIterations, 1.0), 0.0, 1.0);
-      float v = 0.25 + 0.75 * depth;
-      vec3 dbg;
-      if (!escaped && glitched) {
-        dbg = vec3(1.0, 0.0, 1.0) * v; // magenta: glitched, no resolution
-      } else if (!escaped) {
-        dbg = vec3(1.0, 0.0, 0.0) * v; // red: iter ceiling
-      } else if (tookDirectQS) {
-        dbg = vec3(0.0, 0.0, 1.0) * v; // blue: direct-QS fallback resolved
-      } else {
-        // Clean escape. If BLA did most of the work, shift toward cyan.
-        float blaFraction = clamp(blaIters / max(lastIter, 1.0), 0.0, 1.0);
-        dbg = mix(vec3(0.0, 1.0, 0.0), vec3(0.0, 1.0, 1.0), blaFraction) * v;
-      }
-      gl_FragColor = vec4(dbg, 1.0);
+    if (insideMainComponents(d) || insideMinibrot(d)) {
+      #ifdef DEBUG
+      fragColor = vec4(vec3(0.55), 1.0);
+      #else
+      fragColor = vec4(uPaper, 1.0);
+      #endif
       return;
     }
 
-    if (!escaped) {
-      gl_FragColor = vec4(BACKGROUND_COLOR, 1.0);
-    } else {
-      float r2 = esc_re * esc_re + esc_im * esc_im;
-      float smoothed = lastIter + 1.0 - log(log(r2) * 0.5) / log(2.0);
+    vec2 w = d;
+    int s = uE;
+    renormalise(w, s);
+    // While |z| ≥ 2^${PLAIN_MIN_LOG2} it lives in plain float32 (zp), where a step costs a handful of
+    // operations; below that it is rescaled (z = 2^s·w). δc in plain float32 is 0 when below
+    // float32's range, and then negligible next to any plain z.
+    bool plain = s >= ${PLAIN_MIN_LOG2};
+    vec2 zp = plain ? w * pow2i(s) : vec2(0.0);
+    vec2 c = d * pow2i(uE);
+    int m = 1;
+    int n = 1;
+    float zf2 = 0.0;
+    #ifdef DEBUG
+    int blaIters = 0;
+    int rebases = 0;
+    int actions = 0;
+    #endif
+    bool blaAllowed = uBlaLevels > 0 && float(uE) + 0.5 * log2(dot(d, d)) <= uBlaLog2CMax;
+    // The reference value at the current m, fetched once per step.
+    vec4 Z = texelFetch(uOrbit, texel(m), 0);
 
-      // The green palette, banded every 6 smoothed iterations.
-      float baseHue    = 0.38;
-      float saturation = 0.85;
-      float value      = 0.5 + sin(smoothed * 0.05) * 0.2;
-      if (mod(smoothed, 12.0) < 6.0) {
-        value *= 0.75; saturation *= 0.99;
+    bool escaped = checkPixel(Z, plain, zp, w, s, m, zf2);
+    while (!escaped && n < uMaxIter) {
+      bool stepped = false;
+      // BLA only while z is tiny; the cheap magnitude tests keep log2 out of ordinary steps.
+      if (blaAllowed && m >= 1 && (plain ? dot(zp, zp) < uBlaPlainR2 : float(s) < uBlaMaxLog2RAll)) {
+        float lz = plain ? 0.5 * log2(dot(zp, zp)) : float(s) + 0.5 * log2(dot(w, w));
+        if (lz < uBlaMaxLog2RAll) {
+          int k = m - 1;
+          int top = k == 0 ? uBlaLevels : min(int(log2(float(k & -k)) + 0.5), uBlaLevels);
+          for (int l = top; l >= 1; l--) {
+            int j = k >> l;
+            if (j >= uBlaCount[l]) continue;
+            int len = 1 << l;
+            if (n + len > uMaxIter || lz >= uBlaMaxLog2R[l]) continue;
+            ivec2 tc = texel(uBlaStart[l] + j);
+            vec4 A = texelFetch(uBlaA, tc, 0);
+            if (!(lz < A.w)) continue;
+            vec4 B = texelFetch(uBlaB, tc, 0);
+            if (plain) {
+              w = zp;
+              s = 0;
+              renormalise(w, s);
+              plain = false;
+            }
+            // z ← A·z + B·δc, each term at its own exponent.
+            int e1 = int(A.z) + s;
+            int e2 = int(B.z) + uE;
+            int sNew = max(e1, e2);
+            w = cmul(A.xy, w) * pow2i(e1 - sNew) + cmul(B.xy, d) * pow2i(e2 - sNew);
+            s = sNew;
+            renormalise(w, s);
+            if (s >= ${PLAIN_MIN_LOG2}) {
+              zp = w * pow2i(s);
+              plain = true;
+            }
+            m += len;
+            n += len;
+            #ifdef DEBUG
+            blaIters += len;
+            actions++;
+            #endif
+            stepped = true;
+            break;
+          }
+        }
       }
-      vec3 color = hsv2rgb(vec3(baseHue + smoothed * 0.0005, saturation, value));
-      gl_FragColor = vec4(color, 1.0);
+      if (!stepped) {
+        int ze = int(Z.z);
+        bool hasZ = Z.x != 0.0 || Z.y != 0.0;
+        bool nearZero = !hasZ || ze < ${NEAR_ZERO_LOG2};
+        if (plain && !nearZero) {
+          // z ← 2Z·z + z² + δc in plain float32: the common step, kept flat in the loop because
+          // nested loops leave GPU threads idle while their neighbours finish.
+          zp = 2.0 * cmul(Z.xy * pow2i(ze), zp) + csqr(zp) + c;
+          if (dot(zp, zp) < ${2 ** (2 * PLAIN_MIN_LOG2)}) {
+            w = zp;
+            s = 0;
+            renormalise(w, s);
+            plain = false;
+          }
+        } else {
+          if (plain) {
+            w = zp;
+            s = 0;
+            renormalise(w, s);
+            plain = false;
+          }
+          if (nearZero) {
+            // Near-zero Z (always at m = 0): 2Z·z, z² and δc as floatexp terms, since in plain
+            // rescaled float z² and δc can underflow exactly when they are the terms that matter.
+            int e1 = ze + s + 1;
+            int e2 = 2 * s;
+            int sNew = max(e2, uE);
+            if (hasZ) sNew = max(sNew, e1);
+            vec2 t1 = hasZ ? cmul(Z.xy, w) * pow2i(e1 - sNew) : vec2(0.0);
+            w = t1 + csqr(w) * pow2i(e2 - sNew) + d * pow2i(uE - sNew);
+            s = sNew;
+          } else {
+            // w ← 2Z·w + 2^s·w² + 2^(E−s)·d
+            vec2 zv = Z.xy * pow2i(ze);
+            w = 2.0 * cmul(zv, w) + pow2i(s) * csqr(w) + pow2i(min(uE - s, 126)) * d;
+          }
+          renormalise(w, s);
+          if (s >= ${PLAIN_MIN_LOG2}) {
+            zp = w * pow2i(s);
+            plain = true;
+          }
+        }
+        m++;
+        n++;
+        #ifdef DEBUG
+        actions++;
+        #endif
+      }
+      Z = texelFetch(uOrbit, texel(m), 0);
+      int mBefore = m;
+      escaped = checkPixel(Z, plain, zp, w, s, m, zf2);
+      #ifdef DEBUG
+      if (m != mBefore) rebases++;
+      #endif
     }
+
+    #ifdef DEBUG
+    {
+      // red: iteration ceiling · green → cyan: share of iterations BLA skipped · blue tint: rebased ·
+      // brightness: cost (loop actions, log scale).
+      float cost = clamp(log2(1.0 + float(actions)) / log2(1.0 + float(uMaxIter)), 0.0, 1.0);
+      float v = 0.25 + 0.75 * cost;
+      vec3 base;
+      if (!escaped) {
+        base = vec3(1.0, 0.0, 0.0);
+      } else {
+        base = mix(vec3(0.0, 1.0, 0.0), vec3(0.0, 1.0, 1.0), float(blaIters) / float(max(n, 1)));
+        if (rebases > 0) base = mix(base, vec3(0.0, 0.0, 1.0), 0.5);
+      }
+      fragColor = vec4(base * v, 1.0);
+      return;
+    }
+    #endif
+
+    if (!escaped) {
+      fragColor = vec4(uPaper, 1.0);
+      return;
+    }
+    float smoothed = float(n) + 1.0 - log(log(zf2) * 0.5) / log(2.0);
+    // The green palette, banded every 6 smoothed iterations.
+    float saturation = 0.85;
+    float value = 0.5 + sin(smoothed * 0.05) * 0.2;
+    if (mod(smoothed, 12.0) < 6.0) {
+      value *= 0.75;
+      saturation *= 0.99;
+    }
+    fragColor = vec4(hsv2rgb(vec3(0.38 + smoothed * 0.0005, saturation, value)), 1.0);
   }
 `;

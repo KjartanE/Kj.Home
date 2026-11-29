@@ -8,25 +8,29 @@ export type AudioSource = "mic" | "tab";
 /** Every source, in the order the Chrome offers them. */
 export const AUDIO_SOURCES: readonly AudioSource[] = ["mic", "tab"];
 
-/** The one line of help under `listen to: mic · tab audio`. */
-export const TAB_AUDIO_HINT = "tab audio: share a browser tab and tick 'share audio'";
+/** The one line of help under `listen to: mic · tab audio` where every source can be captured. */
+const TAB_AUDIO_HINT = "tab audio: share a browser tab and tick 'share audio'";
 
 /** Music, not a call: no echo cancelling (it removes sound this computer is playing), noise suppression or gain riding. */
 const RAW_AUDIO: MediaTrackConstraints = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
-
-/** A failure that already reads as a status line. */
-class CaptureError extends Error {}
 
 /** Everything that differs between the two sources. */
 interface SourceSpec {
   /** How the source is written in the Chrome: `listen to: mic · tab audio`. */
   readonly label: string;
+  /**
+   * Whether this browser can capture the source here at all, checked without asking the visitor for anything.
+   * Where it can't, the Chrome offers the source disabled, and `unsupported` says why.
+   */
+  readonly supported: (devices: MediaDevices) => boolean;
+  /** The line that says this browser can't capture the source here. */
+  readonly unsupported: string;
   /** The status line while the browser asks. */
   readonly waiting: string;
   /** The status line when the capture arrives without any sound in it. */
   readonly silent: string;
-  /** Asks the browser for the stream; rejects with a CaptureError where it can't. */
-  readonly request: (devices: MediaDevices | undefined) => Promise<MediaStream>;
+  /** Asks the browser for the stream. */
+  readonly request: (devices: MediaDevices) => Promise<MediaStream>;
   /** The status line for a refused request, by the error's name. */
   readonly refusals: Readonly<Record<string, string>>;
   /** The status line for any other failure. */
@@ -36,12 +40,11 @@ interface SourceSpec {
 const SOURCES: Record<AudioSource, SourceSpec> = {
   mic: {
     label: "mic",
+    supported: (devices) => typeof devices.getUserMedia === "function",
+    unsupported: "this browser can't use the mic here",
     waiting: "waiting for the mic…",
     silent: "the mic sent no audio",
-    request: (devices) =>
-      devices?.getUserMedia
-        ? devices.getUserMedia({ audio: RAW_AUDIO })
-        : Promise.reject(new CaptureError("this browser can't use the mic here")),
+    request: (devices) => devices.getUserMedia({ audio: RAW_AUDIO }),
     refusals: {
       NotAllowedError: "mic access wasn't allowed",
       SecurityError: "mic access wasn't allowed",
@@ -54,13 +57,17 @@ const SOURCES: Record<AudioSource, SourceSpec> = {
   },
   tab: {
     label: "tab audio",
+    // Firefox and Safari share a picture but never its sound: the share arrives with no audio track, only after
+    // the visitor has picked a window or screen to show. Nothing says so directly, but `suppressLocalAudioPlayback`,
+    // a constraint on a shared tab's sound, is listed only by the browsers that capture it (Chromium, since 109).
+    supported: (devices) =>
+      typeof devices.getDisplayMedia === "function" &&
+      "suppressLocalAudioPlayback" in devices.getSupportedConstraints(),
+    unsupported: "this browser can't share tab audio",
     waiting: "waiting for a tab to share…",
     silent: "that share had no audio: pick a tab and tick 'share audio'",
     // Chrome only shares a tab's sound together with its picture; the picture is stopped as soon as it arrives.
-    request: (devices) =>
-      devices?.getDisplayMedia
-        ? devices.getDisplayMedia({ audio: { ...RAW_AUDIO, channelCount: 2 }, video: true })
-        : Promise.reject(new CaptureError("this browser can't share tab audio")),
+    request: (devices) => devices.getDisplayMedia({ audio: { ...RAW_AUDIO, channelCount: 2 }, video: true }),
     refusals: {
       NotAllowedError: "tab sharing was cancelled",
       NotSupportedError: "this browser can't share tab audio",
@@ -74,6 +81,30 @@ const SOURCES: Record<AudioSource, SourceSpec> = {
 
 /** How each source is written in the Chrome: `listen to: mic · tab audio`. */
 export const SOURCE_LABELS: Record<AudioSource, string> = { mic: SOURCES.mic.label, tab: SOURCES.tab.label };
+
+/** The browser's media devices: missing outside a secure context, and before there is a browser. */
+function mediaDevices(): MediaDevices | undefined {
+  return typeof navigator === "undefined" ? undefined : navigator.mediaDevices;
+}
+
+function canCapture(source: AudioSource, devices: MediaDevices | undefined): devices is MediaDevices {
+  return devices !== undefined && SOURCES[source].supported(devices);
+}
+
+/** Which sources this browser can capture here, checked without asking the visitor for anything. */
+export type SourceSupport = Readonly<Record<AudioSource, boolean>>;
+
+export function sourceSupport(): SourceSupport {
+  const devices = mediaDevices();
+  return { mic: canCapture("mic", devices), tab: canCapture("tab", devices) };
+}
+
+/** The one line of help under `listen to: mic · tab audio`: why a source can't be captured here, else how to share a tab's sound. */
+export function listenHint(support: SourceSupport): string {
+  const missing = AUDIO_SOURCES.filter((source) => !support[source]);
+  if (missing.length === 0) return TAB_AUDIO_HINT;
+  return missing.length === 1 ? SOURCES[missing[0]].unsupported : "this browser can't capture sound here";
+}
 
 /** Captured sound, live until the next start or stop. */
 export interface Capture {
@@ -90,7 +121,6 @@ export type AudioInputState =
   | { readonly phase: "live"; readonly source: AudioSource; readonly capture: Capture; readonly status: null };
 
 function describeFailure(source: AudioSource, error: unknown): string {
-  if (error instanceof CaptureError) return error.message;
   // Media errors are DOMExceptions, which are Errors in every browser that has these APIs.
   const name = error instanceof Error ? error.name : "";
   const spec = SOURCES[source];
@@ -137,6 +167,11 @@ export class AudioInput {
   async start(source: AudioSource): Promise<void> {
     this.end();
     const spec = SOURCES[source];
+    const devices = mediaDevices();
+    if (!canCapture(source, devices)) {
+      this.set({ phase: "idle", status: spec.unsupported });
+      return;
+    }
 
     let context: AudioContext;
     try {
@@ -153,7 +188,7 @@ export class AudioInput {
 
     let stream: MediaStream;
     try {
-      stream = await spec.request(typeof navigator === "undefined" ? undefined : navigator.mediaDevices);
+      stream = await spec.request(devices);
     } catch (error) {
       if (this.attempt === attempt) this.stop(describeFailure(source, error));
       return;

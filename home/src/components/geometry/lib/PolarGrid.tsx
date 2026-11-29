@@ -2,9 +2,13 @@ import * as THREE from "three";
 
 const sixthPi = Math.PI / 6;
 
+/** Construction lines in `ink` at `opacity`, as pencil on the Paper. */
+const construction = (ink: THREE.ColorRepresentation, opacity: number) =>
+  new THREE.LineBasicMaterial({ color: ink, transparent: true, opacity });
+
 /**
- * A 2D polar grid on the X-Z plane: concentric circles, cardinal direction lines, the triangles joining
- * neighbouring directions on each circle, and a nested grid of triangles at every intersection point.
+ * A 2D polar grid on the X-Z plane, in faint ink: concentric circles, cardinal direction lines, the triangles
+ * joining neighbouring directions on each circle, and a nested grid of triangles at every intersection point.
  */
 export class PolarGrid {
   private scene: THREE.Scene;
@@ -14,13 +18,14 @@ export class PolarGrid {
   private numDirections: number;
   private nestedGridScale: number;
 
-  private circlesMaterial = new THREE.LineBasicMaterial({ color: 0x444444, transparent: true, opacity: 0.5 });
-  private directionsMaterial = new THREE.LineBasicMaterial({ color: 0x666666, opacity: 1 });
-  private mainTriangleMaterial = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.8 });
-  private nestedTriangleMaterial = new THREE.LineBasicMaterial({ color: 0x333333, transparent: true, opacity: 0.3 });
+  private circlesMaterial: THREE.LineBasicMaterial;
+  private directionsMaterial: THREE.LineBasicMaterial;
+  private mainTriangleMaterial: THREE.LineBasicMaterial;
+  private nestedTriangleMaterial: THREE.LineBasicMaterial;
 
   /**
    * @param scene - The Three.js scene to add the grid to
+   * @param ink - The colour its lines are drawn in, faintly
    * @param maxRadius - The maximum radius of the grid
    * @param numCircles - Number of concentric circles
    * @param numDirections - Number of cardinal directions
@@ -28,6 +33,7 @@ export class PolarGrid {
    */
   constructor(
     scene: THREE.Scene,
+    ink: THREE.ColorRepresentation,
     maxRadius: number = 10,
     numCircles: number = 4,
     numDirections: number = 6,
@@ -38,12 +44,28 @@ export class PolarGrid {
     this.numCircles = numCircles;
     this.numDirections = numDirections;
     this.nestedGridScale = nestedGridScale;
+    this.circlesMaterial = construction(ink, 0.3);
+    this.directionsMaterial = construction(ink, 0.35);
+    this.mainTriangleMaterial = construction(ink, 0.45);
+    this.nestedTriangleMaterial = construction(ink, 0.12);
 
     this.createConcentricCircles();
     this.createDirectionLines();
     this.createTriangularPatterns(this.grid, this.maxRadius, 0.1, this.mainTriangleMaterial);
     this.createNestedGrids();
     scene.add(this.grid);
+  }
+
+  /** Redraws the grid in `ink` (any CSS colour), each line as faint as before. */
+  setInk(ink: string): void {
+    for (const material of [
+      this.circlesMaterial,
+      this.directionsMaterial,
+      this.mainTriangleMaterial,
+      this.nestedTriangleMaterial
+    ]) {
+      material.color.set(ink);
+    }
   }
 
   /**

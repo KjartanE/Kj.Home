@@ -14,11 +14,14 @@ import { Input } from "./input";
 export function ColorField({
   label,
   value,
-  onChange
+  onChange,
+  disabled
 }: {
   label: string;
   value: string;
   onChange: (hex: string) => void;
+  /** For a colour that doesn't show at the moment, such as a background under the Paper's ruling. */
+  disabled?: boolean;
 }) {
   const id = useId();
   const [draft, setDraft] = useState<string | null>(null);
@@ -27,6 +30,7 @@ export function ColorField({
     <Field label={label} htmlFor={id}>
       <Input
         id={id}
+        disabled={disabled}
         value={draft ?? value}
         maxLength={7}
         spellCheck={false}

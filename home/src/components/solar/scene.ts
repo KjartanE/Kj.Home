@@ -1,10 +1,11 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { observeSize } from "@/lib/observe-size";
+import type { Paper } from "@/lib/paper";
 import { ThreeCleanup } from "@/lib/three/cleanup";
 import { PLANETS } from "./bodies";
 import { auToScene, dateToJD, heliocentricAU } from "./kepler";
-import { buildOrbits, buildPlanet, buildStarfield, buildSun } from "./meshes";
+import { buildOrbits, buildPlanet, buildSun, createInk } from "./meshes";
 
 export interface Vec3 {
   x: number;
@@ -27,6 +28,10 @@ export interface SolarSceneOptions {
   /** Simulated days per second. */
   speed: number;
   orbitsVisible: boolean;
+  /** On, the scene is drawn over the Paper's ruling; off, on the plain Paper. */
+  grid: boolean;
+  /** The Paper the scene is drawn on: lines and outlines in its ink, bodies filled with its paper. */
+  paper: Paper;
   following: string | null;
   /** Read every frame: while true the clock, the planets' spin and the Sun stand still. */
   isPaused: () => boolean;
@@ -42,6 +47,10 @@ export interface SolarSceneOptions {
 export interface SolarScene {
   setSpeed: (daysPerSecond: number) => void;
   setOrbitsVisible: (visible: boolean) => void;
+  setGrid: (visible: boolean) => void;
+  setPaper: (paper: Paper) => void;
+  /** Turns the camera to look straight down on the planets' plane, or back to the opening view's tilt. */
+  view: (kind: "plane" | "tilt") => void;
   /** Keeps the camera turned towards a body, or stops (null). */
   follow: (body: string | null) => void;
   /** Restarts the clock at `ms`. */
@@ -61,6 +70,12 @@ const VIEW_STILL_MS = 300;
 const VIEW_SETTLE_MAX_MS = 2000;
 /** Squared distance per frame below which the camera counts as still; any glide left is invisible. */
 const STILL_EPSILON = 2.5e-5;
+/** How long the camera takes to turn to the plane or back to the tilt. */
+const TURN_MS = 700;
+/** Looking straight down on the planets' plane, as near as OrbitControls allows. */
+const PLANE_POLAR = 1e-4;
+/** The opening view's tilt: the default camera at (0, 28, 52) looking at the Sun. */
+const TILT_POLAR = Math.atan2(52, 28);
 
 /**
  * The Solar System on a WebGL canvas inside `container`. Throws if WebGL is unavailable,
@@ -69,7 +84,8 @@ const STILL_EPSILON = 2.5e-5;
 export function createSolarScene(options: SolarSceneOptions): SolarScene {
   const { container, view } = options;
 
-  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  // A clear canvas, so the Paper's ruling shows through wherever nothing is drawn.
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   const canvas = renderer.domElement;
@@ -79,7 +95,14 @@ export function createSolarScene(options: SolarSceneOptions): SolarScene {
   canvas.style.width = "100%";
   canvas.style.height = "100%";
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x04060d);
+  let grid = options.grid;
+  let paper = options.paper;
+  // Off the grid, the plain Paper covers the ruling.
+  const paint = () => {
+    scene.background = grid ? null : new THREE.Color(paper.paper);
+  };
+  paint();
+  const ink = createInk(paper, renderer.getPixelRatio());
 
   const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 2000);
   camera.position.set(view.position.x, view.position.y, view.position.z);
@@ -94,24 +117,17 @@ export function createSolarScene(options: SolarSceneOptions): SolarScene {
   controls.maxDistance = 400;
   controls.target.set(view.target.x, view.target.y, view.target.z);
 
-  const stars = buildStarfield();
-  scene.add(stars.points);
-
-  const sun = buildSun();
+  const sun = buildSun(ink);
   scene.add(sun.group);
 
-  // Ambient fill so dark sides aren't pure black
-  scene.add(new THREE.AmbientLight(0xffffff, 0.08));
-  sun.group.add(new THREE.PointLight(0xffeecc, 2.2, 0, 0));
-
   const planets = PLANETS.map((def) => {
-    const planet = buildPlanet(def);
+    const planet = buildPlanet(def, ink);
     scene.add(planet.group);
     return planet;
   });
 
   // Traced once, at the starting date: orbits drift far too slowly to need retracing.
-  const orbits = buildOrbits(PLANETS, dateToJD(new Date(options.startMs)));
+  const orbits = buildOrbits(PLANETS, dateToJD(new Date(options.startMs)), ink);
   orbits.group.visible = options.orbitsVisible;
   scene.add(orbits.group);
 
@@ -137,18 +153,6 @@ export function createSolarScene(options: SolarSceneOptions): SolarScene {
     }
   };
 
-  const spin = (dtSec: number) => {
-    sun.group.rotation.y += dtSec * 0.05;
-    // Axial spin — visual-only. Tied to wall time (not sim time) so fast orbital speeds don't
-    // make planets strobe. Still uses real rotation ratios; negative = retrograde. Earth (24h)
-    // turns once per ~8 wall-seconds at 1×, with a light sqrt boost at higher sim speeds.
-    const speedBoost = Math.sqrt(Math.max(1, daysPerSecond));
-    for (const planet of planets) {
-      const rotHours = planet.def.facts.rotationHours;
-      if (rotHours !== 0) planet.planetMesh.rotation.y += ((2 * Math.PI) / 8) * (24 / rotHours) * speedBoost * dtSec;
-    }
-  };
-
   const bodyPosition = (name: string, out: THREE.Vector3): boolean => {
     if (name === "Sun") {
       out.set(0, 0, 0);
@@ -170,7 +174,55 @@ export function createSolarScene(options: SolarSceneOptions): SolarScene {
 
   /* ---------- Size ---------- */
 
-  const render = () => renderer.render(scene, camera);
+  /* ---------- Labels: each planet's name beside it, in the title block's lettering ---------- */
+
+  const labelLayer = document.createElement("div");
+  labelLayer.style.cssText = "position:absolute;inset:0;overflow:hidden;pointer-events:none";
+  container.appendChild(labelLayer);
+  const labels = planets.map((planet) => {
+    const span = document.createElement("span");
+    span.textContent = planet.def.name;
+    span.className = "absolute top-0 left-0 whitespace-nowrap text-label text-ink-soft uppercase";
+    labelLayer.appendChild(span);
+    return { planet, span };
+  });
+  /** The followed planet's name is in full ink. */
+  const markFollowed = () => {
+    for (const { planet, span } of labels) {
+      const followed = planet.def.name === following;
+      span.classList.toggle("text-ink", followed);
+      span.classList.toggle("text-ink-soft", !followed);
+    }
+  };
+  markFollowed();
+
+  const inView = new THREE.Vector3();
+  const onScreen = new THREE.Vector3();
+  /** Puts each name just above and right of its planet, as it was last drawn. */
+  const placeLabels = () => {
+    const width = canvas.clientWidth;
+    const height = canvas.clientHeight;
+    const focal = height / 2 / Math.tan((camera.fov * Math.PI) / 360);
+    for (const { planet, span } of labels) {
+      const depth = -inView.copy(planet.group.position).applyMatrix4(camera.matrixWorldInverse).z;
+      if (depth <= camera.near) {
+        span.style.visibility = "hidden";
+        continue;
+      }
+      onScreen.copy(planet.group.position).project(camera);
+      const x = ((onScreen.x + 1) / 2) * width;
+      const y = ((1 - onScreen.y) / 2) * height;
+      const radius = (planet.def.displayRadius * focal) / depth;
+      span.style.visibility = "visible";
+      span.style.transform = `translate(${Math.round(x + radius + 6)}px, ${Math.round(y - radius - 3)}px) translateY(-100%)`;
+    }
+  };
+
+  const render = () => {
+    sun.billboard.quaternion.copy(camera.quaternion);
+    renderer.render(scene, camera);
+    placeLabels();
+  };
 
   const resize = (width: number, height: number) => {
     camera.aspect = width / height;
@@ -251,6 +303,8 @@ export function createSolarScene(options: SolarSceneOptions): SolarScene {
   const lastCameraPosition = camera.position.clone();
   const onControlsStart = () => {
     releasedAt = null;
+    // Taking hold of the camera stops a turn to the plane or the tilt where it is.
+    turn = null;
   };
   const onControlsEnd = () => {
     releasedAt = stillSince = performance.now();
@@ -272,6 +326,40 @@ export function createSolarScene(options: SolarSceneOptions): SolarScene {
   controls.addEventListener("start", onControlsStart);
   controls.addEventListener("end", onControlsEnd);
 
+  /* ---------- Plane and tilt ---------- */
+
+  let turn: { from: THREE.Spherical; to: THREE.Spherical; start: number } | null = null;
+  const offset = new THREE.Vector3();
+  const turning = new THREE.Spherical();
+
+  /** Starts turning the camera to `polar` from straight up, at azimuth 0: looking down on the plane, +x is to the right. */
+  const turnTo = (polar: number) => {
+    const from = new THREE.Spherical().setFromVector3(offset.copy(camera.position).sub(controls.target));
+    // Round the short way to azimuth 0.
+    const azimuth = from.theta - Math.atan2(Math.sin(from.theta), Math.cos(from.theta));
+    turn = { from, to: new THREE.Spherical(from.radius, polar, azimuth), start: performance.now() };
+    releasedAt = null;
+  };
+
+  const stepTurn = (now: number) => {
+    if (!turn) return;
+    const t = Math.min(1, (now - turn.start) / TURN_MS);
+    const eased = t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+    const { from, to } = turn;
+    turning.set(
+      from.radius + (to.radius - from.radius) * eased,
+      from.phi + (to.phi - from.phi) * eased,
+      from.theta + (to.theta - from.theta) * eased
+    );
+    camera.position.copy(controls.target).add(offset.setFromSpherical(turning));
+    dirty = true;
+    if (t === 1) {
+      turn = null;
+      // Report where it came to rest, as after a drag.
+      releasedAt = stillSince = now;
+    }
+  };
+
   /* ---------- Frame loop ---------- */
 
   let frame = 0;
@@ -289,7 +377,6 @@ export function createSolarScene(options: SolarSceneOptions): SolarScene {
 
     if (!options.isPaused()) {
       elapsedDays += dtSec * daysPerSecond;
-      spin(dtSec);
       dirty = true;
     }
 
@@ -303,6 +390,7 @@ export function createSolarScene(options: SolarSceneOptions): SolarScene {
     // Turn towards the followed body (smooth lerp). Damping and this lerp both go through
     // controls.update(), which reports whether the camera moved.
     if (following && bodyPosition(following, followPoint)) controls.target.lerp(followPoint, 0.08);
+    stepTurn(now);
     if (controls.update()) dirty = true;
 
     if (releasedAt !== null) {
@@ -339,8 +427,21 @@ export function createSolarScene(options: SolarSceneOptions): SolarScene {
       orbits.group.visible = visible;
       dirty = true;
     },
+    setGrid: (visible) => {
+      grid = visible;
+      paint();
+      dirty = true;
+    },
+    setPaper: (next) => {
+      paper = next;
+      ink.setPaper(next);
+      paint();
+      dirty = true;
+    },
+    view: (kind) => turnTo(kind === "plane" ? PLANE_POLAR : TILT_POLAR),
     follow: (body) => {
       following = body;
+      markFollowed();
     },
     setTime: (ms) => {
       clockStartMs = ms;
@@ -363,8 +464,9 @@ export function createSolarScene(options: SolarSceneOptions): SolarScene {
       controls.dispose();
       planets.forEach((planet) => planet.dispose());
       sun.dispose();
-      stars.dispose();
       orbits.dispose();
+      ink.dispose();
+      labelLayer.remove();
       ThreeCleanup.disposeRenderer(renderer);
     }
   };

@@ -52,3 +52,5 @@ yarn-error.log*
 .agents
 
 .scratch
+
+.claude

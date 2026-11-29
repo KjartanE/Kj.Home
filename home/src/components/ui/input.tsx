@@ -2,14 +2,18 @@ import * as React from "react";
 
 import { cn } from "@/lib/utils";
 
-/** A text or number field: a 1px ink box on Paper. */
+/**
+ * A text or number field: a 1px ink box drawn on the Paper's rules. It is 25px tall and 1px wider than its
+ * column, so all four sides fall on rules, and its -1px bottom margin keeps the row 24px. Its text stands on
+ * the same rule as the row's label.
+ */
 const Input = React.forwardRef<HTMLInputElement, React.ComponentProps<"input">>(
   ({ className, type, ...props }, ref) => {
     return (
       <input
         type={type}
         className={cn(
-          "h-7 w-full min-w-0 border border-ink bg-transparent px-2 text-ink placeholder:text-ink-soft disabled:cursor-default disabled:text-ink-soft",
+          "-mb-px h-[25px] w-[calc(100%+1px)] min-w-0 border border-ink bg-transparent px-[7px] pt-0 pb-px leading-[22px] text-ink placeholder:text-ink-soft disabled:cursor-default disabled:text-ink-soft",
           className
         )}
         ref={ref}

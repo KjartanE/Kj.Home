@@ -1,79 +1,99 @@
-import * as THREE from "three";
-import { type DD, ddAdd, ddSub, ddMulFloat, ddFrom, ddToQS, toDS, findNearbyMinibrot, MAX_ITER } from "./computeOrbit";
+import { formatDecimal, parseDecimal, rescale, scaledToFixed } from "./fixed";
+import { bitsForZoom } from "./reference";
 
-export { MAX_ITER };
-export const ITER_SCALE = 2000;
-export const ITER_FLOOR = 512;
-
-const MIN_ZOOM = Number.EPSILON;
-const MAX_ZOOM = 1e28;
+/** Zoom limits, as log2 of the zoom: from 2^-52 out to about 1e1000 in. The depth limit only bounds compute time. */
+export const MIN_ZOOM_LOG2 = -52;
+export const MAX_ZOOM_LOG2 = 3322;
 /** How long wheel turns, keys and buttons must stop before the view counts as settled. */
 const SETTLE_MS = 300;
+/** Each glide frame covers this fraction of the remaining distance. */
+const GLIDE = 0.15;
+const GLIDE_NUMERATOR = 9830n; // GLIDE · 2^16, for fixed-point centres
+const STEP_ZOOM_LOG2 = Math.log2(1.2);
+const WHEEL_ZOOM_LOG2 = Math.log2(1.15);
+/** Shift makes every zoom step this many times bigger. */
+const FAST_ZOOM_LOG2 = 3;
 
 export type Direction = "up" | "down" | "left" | "right";
 
-/** Where the explorer looks: the centre as double-doubles and the zoom (1 shows the whole set). */
+/**
+ * Where the explorer looks, as saved: the centre as decimal strings (exact at any depth) and the
+ * zoom as log2 (0 shows the whole set).
+ */
 export interface View {
-  centerX: DD;
-  centerY: DD;
-  zoom: number;
+  centerX: string;
+  centerY: string;
+  zoomLog2: number;
 }
 
-const HOME: View = { centerX: [0, 0], centerY: [0, 0], zoom: 1 };
-
-function isDD(value: unknown): value is DD {
-  return Array.isArray(value) && value.length === 2 && value.every((part) => Number.isFinite(part));
+/** The view in the form the renderer uses: the centre in fixed point with `bits` fraction bits. */
+export interface FixedView {
+  cx: bigint;
+  cy: bigint;
+  bits: number;
+  zoomLog2: number;
 }
 
-/** The view if it can be shown; otherwise the whole set (a saved view may be from an old version or hand-edited). */
-function usable(view: View): View {
-  const { centerX, centerY, zoom } = view;
-  const valid = isDD(centerX) && isDD(centerY) && Number.isFinite(zoom) && zoom >= MIN_ZOOM && zoom <= MAX_ZOOM;
+export const HOME: View = { centerX: "0", centerY: "0", zoomLog2: 0 };
+
+/**
+ * The view if it can be shown; otherwise the whole set. A saved view may be hand-edited or from an
+ * old version, and its strings have to parse before anything uses them.
+ */
+export function usable(view: View): View {
+  const { centerX, centerY, zoomLog2 } = view;
+  const valid =
+    typeof centerX === "string" &&
+    typeof centerY === "string" &&
+    centerX.length < 4000 &&
+    centerY.length < 4000 &&
+    parseDecimal(centerX, 64) !== null &&
+    parseDecimal(centerY, 64) !== null &&
+    Number.isFinite(zoomLog2) &&
+    zoomLog2 >= MIN_ZOOM_LOG2 &&
+    zoomLog2 <= MAX_ZOOM_LOG2;
   return valid ? view : HOME;
 }
 
-/** Iteration budget for a given zoom level. */
-export function iterationBudget(zoom: number): number {
-  const log2Zoom = Math.log2(Math.max(zoom, 1));
-  return Math.min(MAX_ITER, Math.max(ITER_FLOOR, Math.ceil(ITER_SCALE * log2Zoom + ITER_FLOOR)));
+function abs(n: bigint): bigint {
+  return n < 0n ? -n : n;
 }
 
 /**
  * Pan and zoom for the explorer: drag and wheel on the canvas, plus the step commands the Rail
- * and the keyboard use. Every change glides towards its target and writes the shader's view uniforms.
+ * and the keyboard use. Every change glides towards its target; the explorer reads
+ * `getCurrentView` each frame it draws.
+ *
+ * The centre is fixed point whose fraction bits grow with the zoom (never shrinking), so a view
+ * at any depth is exact; the zoom is kept as log2, which is also what the glide eases.
  */
 export class MandelbrotNavigation {
-  private currentZoom: number;
-  private targetZoom: number;
-  private centerX: DD;
-  private centerY: DD;
-  private targetCenterX: DD;
-  private targetCenterY: DD;
+  private bits = bitsForZoom(0);
+  private cx = 0n;
+  private cy = 0n;
+  private targetX = 0n;
+  private targetY = 0n;
+  private zoomLog2 = 0;
+  private targetZoomLog2 = 0;
 
-  private material: THREE.ShaderMaterial;
   private canvas: HTMLCanvasElement;
-  private aspect: number;
-  private animationFrameId: number | null;
-  private isAnimating: boolean;
-  private dragPointerId: number | null;
-  private dragMoved: boolean;
-  private lastPointerPos: { x: number; y: number };
-  private settleTimer: ReturnType<typeof setTimeout> | null;
-  private disposed: boolean;
+  private aspect = 1;
+  private animationFrameId: number | null = null;
+  private isAnimating = false;
+  private dragPointerId: number | null = null;
+  private dragMoved = false;
+  private lastPointerPos = { x: 0, y: 0 };
+  private settleTimer: ReturnType<typeof setTimeout> | null = null;
+  private disposed = false;
 
-  private orbitCenterX: DD;
-  private orbitCenterY: DD;
-  private orbitZoom: number;
-  private orbitIter: number;
-
-  public onZoomChange?: (zoom: number) => void;
-  public onOrbitUpdate?: (cx: DD, cy: DD, targetIter: number) => void;
+  public onZoomChange?: (zoomLog2: number) => void;
   /**
-   * Fires whenever state that the shader depends on has changed (uniform
-   * update, smooth-zoom step, pan drag). The owner should treat this as
-   * "please redraw" — the render loop is pull-based.
+   * Fires whenever the view on screen has changed (a glide step, a drag, a jump). The owner should
+   * treat this as "please redraw": the render loop is pull-based.
    */
   public onRenderRequest?: () => void;
+  /** Fires when the view comes to rest: a glide has finished or a drag has ended. */
+  public onIdle?: () => void;
   /**
    * Fires with the view the visitor has moved to once they let go: on pointer release after a
    * drag, or once wheel turns, keys and buttons pause. Never per frame.
@@ -83,28 +103,8 @@ export class MandelbrotNavigation {
     return this.isAnimating;
   }
 
-  constructor(material: THREE.ShaderMaterial, canvas: HTMLCanvasElement) {
-    this.currentZoom = 1.0;
-    this.targetZoom = 1.0;
-    this.centerX = ddFrom(0);
-    this.centerY = ddFrom(0);
-    this.targetCenterX = ddFrom(0);
-    this.targetCenterY = ddFrom(0);
-    this.orbitCenterX = ddFrom(0);
-    this.orbitCenterY = ddFrom(0);
-    this.orbitZoom = 1.0;
-    this.orbitIter = ITER_FLOOR;
-    this.material = material;
+  constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
-    this.aspect = 1;
-    this.animationFrameId = null;
-    this.isAnimating = false;
-    this.dragPointerId = null;
-    this.dragMoved = false;
-    this.lastPointerPos = { x: 0, y: 0 };
-    this.settleTimer = null;
-    this.disposed = false;
-
     this.handleWheel = this.handleWheel.bind(this);
     this.handlePointerDown = this.handlePointerDown.bind(this);
     this.handlePointerMove = this.handlePointerMove.bind(this);
@@ -112,58 +112,19 @@ export class MandelbrotNavigation {
     this.animate = this.animate.bind(this);
   }
 
-  private updateUniforms() {
-    const cxQS = ddToQS(this.centerX);
-    const cyQS = ddToQS(this.centerY);
-    this.material.uniforms.center0.value.set(cxQS[0], cyQS[0]);
-    this.material.uniforms.center1.value.set(cxQS[1], cyQS[1]);
-    this.material.uniforms.center2.value.set(cxQS[2], cyQS[2]);
-    this.material.uniforms.center3.value.set(cxQS[3], cyQS[3]);
+  /** Keeps enough fraction bits for the deepest zoom in play, rescaling every centre when it grows. */
+  private ensureBits() {
+    const needed = bitsForZoom(Math.max(this.zoomLog2, this.targetZoomLog2));
+    if (needed <= this.bits) return;
+    this.cx = rescale(this.cx, this.bits, needed);
+    this.cy = rescale(this.cy, this.bits, needed);
+    this.targetX = rescale(this.targetX, this.bits, needed);
+    this.targetY = rescale(this.targetY, this.bits, needed);
+    this.bits = needed;
+  }
 
-    const scale = 2.0 / this.currentZoom;
-    const [sHi, sLo] = toDS(scale);
-    this.material.uniforms.scaleHi.value = sHi;
-    this.material.uniforms.scaleLo.value = sLo;
-    this.material.uniforms.zoom.value = this.currentZoom;
-
-    // Every uniform mutation needs a frame — pan drags, smooth-zoom steps,
-    // keyboard moves, resets all flow through here.
+  private changed() {
     this.onRenderRequest?.();
-  }
-
-  private isOrbitStale(): boolean {
-    const pixelSize = 2.0 / this.currentZoom;
-    const dx = Math.abs(this.centerX[0] - this.orbitCenterX[0]) + Math.abs(this.centerX[1] - this.orbitCenterX[1]);
-    const dy = Math.abs(this.centerY[0] - this.orbitCenterY[0]) + Math.abs(this.centerY[1] - this.orbitCenterY[1]);
-    const zoomRatio = Math.max(this.currentZoom / this.orbitZoom, this.orbitZoom / this.currentZoom);
-    // Also recompute when the needed iteration budget outgrew the cached orbit
-    // by a noticeable margin — otherwise deep zoom starves on a short orbit.
-    const neededIter = iterationBudget(this.currentZoom);
-    const iterGrew = neededIter > this.orbitIter * 1.25;
-    return dx > pixelSize * 200 || dy > pixelSize * 200 || zoomRatio > 4.0 || iterGrew;
-  }
-
-  public triggerOrbitUpdate() {
-    const targetIter = iterationBudget(this.currentZoom);
-
-    // Try to snap the orbit centre to a nearby minibrot. This never moves
-    // the view, only the perturbation reference — so the user's vantage
-    // stays put while the orbit gets a non-escaping anchor and BLA picks
-    // up larger validity radii. If no suitable minibrot is found (shallow
-    // zoom, orbit escapes, Newton diverges) the seek returns null and we
-    // fall back to the view centre. Costs only a few DD iterations more
-    // than the orbit itself.
-    const seek = findNearbyMinibrot(this.centerX, this.centerY, this.currentZoom, targetIter);
-    if (seek !== null) {
-      this.orbitCenterX = seek.cx;
-      this.orbitCenterY = seek.cy;
-    } else {
-      this.orbitCenterX = [...this.centerX];
-      this.orbitCenterY = [...this.centerY];
-    }
-    this.orbitZoom = this.currentZoom;
-    this.orbitIter = targetIter;
-    this.onOrbitUpdate?.(this.orbitCenterX, this.orbitCenterY, this.orbitIter);
   }
 
   private animate() {
@@ -171,41 +132,29 @@ export class MandelbrotNavigation {
       this.animationFrameId = null;
       return;
     }
-
-    const factor = 0.15;
-    const logCurrent = Math.log(this.currentZoom);
-    const logTarget = Math.log(this.targetZoom);
-    const logDiff = logTarget - logCurrent;
-
-    const dCX = ddSub(this.targetCenterX, this.centerX);
-    const dCY = ddSub(this.targetCenterY, this.centerY);
-
-    // Converge when within ~0.1 pixel of target
-    const pixelThreshold = 2.0 / (this.currentZoom * 1000);
-    const converged =
-      Math.abs(logDiff) < 1e-8 &&
-      Math.abs(dCX[0]) + Math.abs(dCX[1]) < pixelThreshold &&
-      Math.abs(dCY[0]) + Math.abs(dCY[1]) < pixelThreshold;
+    const zoomGap = this.targetZoomLog2 - this.zoomLog2;
+    const dx = this.targetX - this.cx;
+    const dy = this.targetY - this.cy;
+    // Converged when within about a thousandth of a pixel's worth of the view's width.
+    const threshold = scaledToFixed(1, 1 - this.zoomLog2 - 10, this.bits);
+    const converged = Math.abs(zoomGap) < 1e-8 && abs(dx) <= threshold && abs(dy) <= threshold;
 
     if (!converged) {
-      this.currentZoom = Math.exp(logCurrent + logDiff * factor);
-      this.centerX = ddAdd(this.centerX, ddMulFloat(dCX, factor));
-      this.centerY = ddAdd(this.centerY, ddMulFloat(dCY, factor));
-      this.updateUniforms();
-      this.onZoomChange?.(this.currentZoom);
+      this.zoomLog2 += zoomGap * GLIDE;
+      this.cx += (dx * GLIDE_NUMERATOR) >> 16n;
+      this.cy += (dy * GLIDE_NUMERATOR) >> 16n;
+      this.changed();
+      this.onZoomChange?.(this.zoomLog2);
       this.animationFrameId = requestAnimationFrame(this.animate);
     } else {
-      this.currentZoom = this.targetZoom;
-      this.centerX = [...this.targetCenterX];
-      this.centerY = [...this.targetCenterY];
-      this.updateUniforms();
-      this.onZoomChange?.(this.currentZoom);
+      this.zoomLog2 = this.targetZoomLog2;
+      this.cx = this.targetX;
+      this.cy = this.targetY;
+      this.changed();
+      this.onZoomChange?.(this.zoomLog2);
       this.isAnimating = false;
       this.animationFrameId = null;
-      // Only recompute orbit after animation settles to avoid mid-zoom pops
-      if (this.isOrbitStale()) {
-        this.triggerOrbitUpdate();
-      }
+      this.onIdle?.();
     }
   }
 
@@ -220,7 +169,7 @@ export class MandelbrotNavigation {
     this.canvas.style.cursor = "crosshair";
     // Touch drags pan the view instead of scrolling or zooming the page.
     this.canvas.style.touchAction = "none";
-    this.updateUniforms();
+    this.changed();
   }
 
   cleanup() {
@@ -245,44 +194,58 @@ export class MandelbrotNavigation {
 
   /** Jumps straight to a view (no glide), e.g. the one saved last visit. */
   public setView(view: View) {
-    const { centerX, centerY, zoom } = usable(view);
-    this.currentZoom = this.targetZoom = zoom;
-    this.centerX = [...centerX];
-    this.centerY = [...centerY];
-    this.targetCenterX = [...centerX];
-    this.targetCenterY = [...centerY];
-    this.updateUniforms();
-    this.onZoomChange?.(this.currentZoom);
+    const { centerX, centerY, zoomLog2 } = usable(view);
+    this.zoomLog2 = this.targetZoomLog2 = zoomLog2;
+    this.bits = bitsForZoom(zoomLog2);
+    this.cx = this.targetX = parseDecimal(centerX, this.bits) ?? 0n;
+    this.cy = this.targetY = parseDecimal(centerY, this.bits) ?? 0n;
+    this.changed();
+    this.onZoomChange?.(this.zoomLog2);
   }
 
-  /** Where the view is heading: the view itself once any glide has finished. */
+  /** The view on screen right now (mid-glide, this is between where it was and where it's heading). */
+  public getCurrentView(): FixedView {
+    return { cx: this.cx, cy: this.cy, bits: this.bits, zoomLog2: this.zoomLog2 };
+  }
+
+  /** Where the view is heading, in fixed point: the view itself once any glide has finished. */
+  public getTargetView(): FixedView {
+    return { cx: this.targetX, cy: this.targetY, bits: this.bits, zoomLog2: this.targetZoomLog2 };
+  }
+
+  /** Where the view is heading, as saved. */
   public getView(): View {
-    return { centerX: [...this.targetCenterX], centerY: [...this.targetCenterY], zoom: this.targetZoom };
+    return {
+      centerX: formatDecimal(this.targetX, this.bits),
+      centerY: formatDecimal(this.targetY, this.bits),
+      zoomLog2: this.targetZoomLog2
+    };
+  }
+
+  /** Changes the target zoom by `log2Factor` keeping the complex point at (x, y) in [-1, 1] view units still. */
+  private zoomAbout(log2Factor: number, x: number, y: number) {
+    const next = Math.min(MAX_ZOOM_LOG2, Math.max(MIN_ZOOM_LOG2, this.targetZoomLog2 + log2Factor));
+    if (next === this.targetZoomLog2) return;
+    const before = this.targetZoomLog2;
+    this.targetZoomLog2 = next;
+    this.ensureBits();
+    // The point under the cursor is target + (x, y/aspect)·2^(1 − zoom); keep it there.
+    const keep = 1 - 2 ** (before - next);
+    this.targetX += scaledToFixed(x * keep, 1 - before, this.bits);
+    this.targetY += scaledToFixed((y / this.aspect) * keep, 1 - before, this.bits);
+    this.startAnimation();
   }
 
   private handleWheel(event: WheelEvent) {
     event.preventDefault();
-    if (event.deltaY === 0) return;
-
+    // macOS turns Shift + wheel into sideways scrolling; only then is deltaX a zoom.
+    const delta = event.deltaY !== 0 ? event.deltaY : event.shiftKey ? event.deltaX : 0;
+    if (delta === 0) return;
     const rect = this.canvas.getBoundingClientRect();
     const x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
     const y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
-
-    const baseZoom = this.targetZoom;
-
-    // Cursor position in Mandelbrot space using DD center
-    const mandelbrotX = ddAdd(this.targetCenterX, ddFrom((x * 2.0) / baseZoom));
-    const mandelbrotY = ddAdd(this.targetCenterY, ddFrom((y * 2.0) / this.aspect / baseZoom));
-
-    const zoomFactor = event.deltaY > 0 ? 1.0 / 1.15 : 1.15;
-    const newZoom = baseZoom * zoomFactor;
-
-    if (newZoom >= MIN_ZOOM && newZoom <= MAX_ZOOM) {
-      this.targetZoom = newZoom;
-      this.targetCenterX = ddSub(mandelbrotX, ddFrom((x * 2.0) / newZoom));
-      this.targetCenterY = ddSub(mandelbrotY, ddFrom((y * 2.0) / this.aspect / newZoom));
-      this.startAnimation();
-    }
+    const step = event.shiftKey ? FAST_ZOOM_LOG2 : WHEEL_ZOOM_LOG2;
+    this.zoomAbout(delta > 0 ? -step : step, x, y);
   }
 
   private handlePointerDown(event: PointerEvent) {
@@ -296,19 +259,18 @@ export class MandelbrotNavigation {
 
   private handlePointerMove(event: PointerEvent) {
     if (event.pointerId !== this.dragPointerId) return;
-
     const dx = event.clientX - this.lastPointerPos.x;
     const dy = event.clientY - this.lastPointerPos.y;
     if (dx === 0 && dy === 0) return;
     this.lastPointerPos = { x: event.clientX, y: event.clientY };
     this.dragMoved = true;
-
-    const scale = 4.0 / (this.currentZoom * this.canvas.clientWidth);
-    this.centerX = ddSub(this.centerX, ddFrom(dx * scale));
-    this.centerY = ddAdd(this.centerY, ddFrom(dy * scale));
-    this.targetCenterX = [...this.centerX];
-    this.targetCenterY = [...this.centerY];
-    this.updateUniforms();
+    // The view is 2^(2 − zoom) wide across the canvas's CSS width.
+    const width = this.canvas.clientWidth || 1;
+    this.cx -= scaledToFixed(dx / width, 2 - this.zoomLog2, this.bits);
+    this.cy += scaledToFixed(dy / width, 2 - this.zoomLog2, this.bits);
+    this.targetX = this.cx;
+    this.targetY = this.cy;
+    this.changed();
   }
 
   /** Release, cancel, or capture lost: whichever comes first ends the drag. */
@@ -317,34 +279,33 @@ export class MandelbrotNavigation {
     this.dragPointerId = null;
     this.canvas.style.cursor = "crosshair";
     if (this.dragMoved) this.settleNow();
-    if (this.isOrbitStale()) {
-      this.triggerOrbitUpdate();
-    }
+    this.onIdle?.();
   }
 
-  public zoomIn() {
-    this.targetZoom = Math.min(this.targetZoom * 1.2, MAX_ZOOM);
-    this.startAnimation();
+  /** Zooms in a step (8× with `fast`, otherwise 1.2×) about the centre. */
+  public zoomIn(fast = false) {
+    this.zoomAbout(fast ? FAST_ZOOM_LOG2 : STEP_ZOOM_LOG2, 0, 0);
   }
-  public zoomOut() {
-    this.targetZoom = Math.max(this.targetZoom / 1.2, MIN_ZOOM);
-    this.startAnimation();
+
+  public zoomOut(fast = false) {
+    this.zoomAbout(-(fast ? FAST_ZOOM_LOG2 : STEP_ZOOM_LOG2), 0, 0);
   }
 
   public move(direction: Direction) {
-    const amt = 0.5 / this.currentZoom;
+    // Half the view's half-width: 2^(−1 − zoom).
+    const amount = scaledToFixed(1, -1 - this.zoomLog2, this.bits);
     switch (direction) {
       case "up":
-        this.targetCenterY = ddAdd(this.centerY, ddFrom(amt));
+        this.targetY = this.cy + amount;
         break;
       case "down":
-        this.targetCenterY = ddSub(this.centerY, ddFrom(amt));
+        this.targetY = this.cy - amount;
         break;
       case "left":
-        this.targetCenterX = ddSub(this.centerX, ddFrom(amt));
+        this.targetX = this.cx - amount;
         break;
       case "right":
-        this.targetCenterX = ddAdd(this.centerX, ddFrom(amt));
+        this.targetX = this.cx + amount;
         break;
     }
     this.startAnimation();
@@ -352,9 +313,9 @@ export class MandelbrotNavigation {
 
   /** Glides back to the whole set. */
   public reset() {
-    this.targetZoom = HOME.zoom;
-    this.targetCenterX = [...HOME.centerX];
-    this.targetCenterY = [...HOME.centerY];
+    this.targetZoomLog2 = HOME.zoomLog2;
+    this.targetX = 0n;
+    this.targetY = 0n;
     this.startAnimation();
   }
 

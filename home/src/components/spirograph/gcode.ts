@@ -1,68 +1,136 @@
+import { downloadBlob } from "@/lib/download";
+import { toDegrees } from "@/lib/format";
+import { drawnRotations, formatRotations, formatSymmetry, getActiveArms, symmetry } from "./harmonics";
+import { computeBBox, sampleCurve, screenDensity, TAU, type BBox } from "./math";
+import { simplify } from "@/lib/simplify";
 import type { SpirographParams } from "./types";
-import { calculatePoints } from "./math";
+
+/*
+ * The pattern as G-code for a pen plotter that lifts its pen on Z: one pen-down stroke, fitted to the bed inside
+ * its margin, as the screen shows it (machine Y up). A closed curve is plotted once round.
+ */
+
+/** No segment of the sampled path is longer than this on paper, before it is simplified. */
+const SAMPLE_MM = 0.2;
+/** The plotted path is never further than this from the curve: well under any pen's line. */
+export const TOLERANCE_MM = 0.02;
+const MAX_POINTS = 4_000_000;
+/** Enough points to measure the curve's box and length to a small fraction of a millimetre. */
+const ESTIMATE_POINTS = 120_000;
+
+interface Fit {
+  scale: number;
+  centreX: number;
+  centreY: number;
+  width: number;
+  height: number;
+}
+
+/** Millimetres per unit, and the box's centre, to fit `box` on the bed inside its margin. */
+function fitBed(params: SpirographParams, box: BBox): Fit {
+  const width = Math.max(1e-6, box.maxX - box.minX);
+  const height = Math.max(1e-6, box.maxY - box.minY);
+  const availableWidth = Math.max(1, params.gcodeWidth - params.gcodeMargin * 2);
+  const availableHeight = Math.max(1, params.gcodeHeight - params.gcodeMargin * 2);
+  const scale = Math.min(availableWidth / width, availableHeight / height);
+  return { scale, centreX: (box.minX + box.maxX) / 2, centreY: (box.minY + box.maxY) / 2, width, height };
+}
+
+/** How far the pen travels in a rotation, in the arms' units, at its fastest (a scale drift grows the arms). */
+function fastestTravel(params: SpirographParams, rotations: number): number {
+  const growth = Math.max(1, 1 + params.scaleOffset * rotations);
+  const turning = getActiveArms(params).reduce((sum, arm) => sum + arm.radius * Math.abs(arm.speed), 0);
+  return TAU * turning * growth + Math.abs(params.radialOffset);
+}
+
+export interface PlotEstimate {
+  /** The drawing's size on the bed, in millimetres. */
+  widthMm: number;
+  heightMm: number;
+  /** How far the pen draws, in millimetres. */
+  lengthMm: number;
+  /** How long that takes at the feed rate, in seconds. */
+  seconds: number;
+}
+
+/** The plot's size, length and time, measured on a screen-fine sample: quick enough to show as settings change. */
+export function estimatePlot(params: SpirographParams): PlotEstimate {
+  const rotations = drawnRotations(params);
+  const xy = sampleCurve(params, rotations, screenDensity(params, rotations, ESTIMATE_POINTS));
+  const fit = fitBed(params, computeBBox(xy));
+  let length = 0;
+  for (let i = 2; i < xy.length; i += 2) length += Math.hypot(xy[i] - xy[i - 2], xy[i + 1] - xy[i - 1]);
+  const lengthMm = length * fit.scale;
+  return {
+    widthMm: fit.width * fit.scale,
+    heightMm: fit.height * fit.scale,
+    lengthMm,
+    seconds: (lengthMm / params.gcodeFeedRate) * 60
+  };
+}
+
+export interface PlotPath {
+  /** The path on the bed in millimetres, x, y pairs, machine Y up. */
+  xy: Float64Array;
+  /** The points sampled before simplifying. */
+  sampled: number;
+  scale: number;
+  rotations: number;
+}
+
+/** The pen's path on the bed: sampled finely, fitted inside the margin, turned to machine Y up, then simplified. */
+export function plotPath(params: SpirographParams): PlotPath {
+  const rotations = drawnRotations(params);
+  // A first, screen-fine pass sizes the drawing, which sets how finely to sample it on paper.
+  const rough = fitBed(params, computeBBox(sampleCurve(params, rotations, screenDensity(params, rotations, 200_000))));
+  const wanted = Math.ceil((fastestTravel(params, rotations) * rough.scale * 1.25) / SAMPLE_MM);
+  const perRotation = Math.max(720, Math.min(wanted, Math.floor(MAX_POINTS / Math.max(rotations, 1e-9))));
+  const dense = sampleCurve(params, rotations, perRotation);
+
+  const fit = fitBed(params, computeBBox(dense));
+  const bedX = params.gcodeWidth / 2;
+  const bedY = params.gcodeHeight / 2;
+  for (let i = 0; i < dense.length; i += 2) {
+    dense[i] = (dense[i] - fit.centreX) * fit.scale + bedX;
+    // The screen's y runs down, the machine's up: flip, so the paper shows what the screen did.
+    dense[i + 1] = bedY - (dense[i + 1] - fit.centreY) * fit.scale;
+  }
+  return { xy: simplify(dense, TOLERANCE_MM), sampled: dense.length / 2, scale: fit.scale, rotations };
+}
 
 export interface GCodeResult {
   text: string;
   pointsExported: number;
-  pointsTotal: number;
   distanceMm: number;
   estimatedSeconds: number;
-  scaleFactor: number;
+}
+
+/** A coordinate as G-code writes it: to the micron, without trailing zeros. */
+function mm(value: number): string {
+  return String(Math.round(value * 1000) / 1000);
 }
 
 export function generateGCode(params: SpirographParams): GCodeResult {
-  const pts = calculatePoints(params);
-  if (pts.length === 0) {
-    return { text: "", pointsExported: 0, pointsTotal: 0, distanceMm: 0, estimatedSeconds: 0, scaleFactor: 0 };
-  }
-
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-  for (const p of pts) {
-    if (p.x < minX) minX = p.x;
-    if (p.x > maxX) maxX = p.x;
-    if (p.y < minY) minY = p.y;
-    if (p.y > maxY) maxY = p.y;
-  }
-
-  const patternWidth = Math.max(1e-6, maxX - minX);
-  const patternHeight = Math.max(1e-6, maxY - minY);
-  const availableWidth = params.gcodeWidth - params.gcodeMargin * 2;
-  const availableHeight = params.gcodeHeight - params.gcodeMargin * 2;
-  const scale = Math.min(availableWidth / patternWidth, availableHeight / patternHeight);
-
-  const centerX = params.gcodeWidth / 2;
-  const centerY = params.gcodeHeight / 2;
-  const patternCenterX = (minX + maxX) / 2;
-  const patternCenterY = (minY + maxY) / 2;
-
-  const transform = (x: number, y: number) => {
-    const tx = (x - patternCenterX) * scale + centerX;
-    const ty = (y - patternCenterY) * scale + centerY;
-    return {
-      x: Math.round(tx * 1000) / 1000,
-      y: Math.round(ty * 1000) / 1000
-    };
-  };
-
-  let exportPts = pts;
-  if (params.gcodeOptimize && params.gcodePointSkip > 1) {
-    const skip = params.gcodePointSkip;
-    exportPts = pts.filter((_, i) => i % skip === 0 || i === pts.length - 1);
-  }
+  const path = plotPath(params);
+  const { xy } = path;
+  const count = xy.length / 2;
 
   const lines: string[] = [];
   lines.push("; Spirograph G-Code");
   lines.push(`; Generated: ${new Date().toISOString()}`);
   lines.push(";");
   lines.push("; Pattern Settings:");
-  lines.push(`; Arm 1: R=${params.arm1Radius}, Speed=${params.arm1Speed}`);
-  lines.push(`; Arm 2: R=${params.arm2Radius}, Speed=${params.arm2Speed}`);
-  if (params.arm3Enabled) lines.push(`; Arm 3: R=${params.arm3Radius}, Speed=${params.arm3Speed}`);
-  if (params.arm4Enabled) lines.push(`; Arm 4: R=${params.arm4Radius}, Speed=${params.arm4Speed}`);
-  lines.push(`; Rotations: ${params.rotations}`);
+  // Plain ASCII throughout: some senders choke on anything else, even in comments.
+  getActiveArms(params).forEach((arm, index) => {
+    lines.push(
+      `; Arm ${index + 1}: R=${arm.radius}, Speed=${arm.speed}, Phase=${Math.round(toDegrees(arm.phase))} deg`
+    );
+  });
+  lines.push(
+    `; Drift: radial ${params.radialOffset}, phase ${params.phaseOffset} deg, scale ${params.scaleOffset} per rotation`
+  );
+  lines.push(`; Rotations: ${formatRotations(path.rotations)} (set to ${params.rotations})`);
+  lines.push(`; Symmetry: ${formatSymmetry(symmetry(params))}`);
   lines.push(";");
   lines.push("; Machine Settings:");
   lines.push(`; Bed Size: ${params.gcodeWidth} x ${params.gcodeHeight} mm`);
@@ -70,8 +138,8 @@ export function generateGCode(params: SpirographParams): GCodeResult {
   lines.push(`; Travel Speed: ${params.gcodeTravelSpeed} mm/min`);
   lines.push(`; Pen Up Z: ${params.gcodePenUpZ} mm`);
   lines.push(`; Pen Down Z: ${params.gcodePenDownZ} mm`);
-  lines.push(`; Scale Factor: ${scale.toFixed(4)}`);
-  lines.push(`; Total Points: ${exportPts.length} (from ${pts.length})`);
+  lines.push(`; Scale Factor: ${path.scale.toFixed(4)}`);
+  lines.push(`; Total Points: ${count} (simplified to within ${TOLERANCE_MM} mm from ${path.sampled})`);
   lines.push(";");
 
   lines.push("G21 ; Set units to millimeters");
@@ -79,22 +147,16 @@ export function generateGCode(params: SpirographParams): GCodeResult {
   lines.push(`G1 Z${params.gcodePenUpZ} F${params.gcodeTravelSpeed} ; Pen up`);
   lines.push("");
 
-  const start = transform(exportPts[0].x, exportPts[0].y);
   lines.push("; Move to start position");
-  lines.push(`G1 X${start.x} Y${start.y} F${params.gcodeTravelSpeed}`);
+  lines.push(`G1 X${mm(xy[0])} Y${mm(xy[1])} F${params.gcodeTravelSpeed}`);
   lines.push(`G1 Z${params.gcodePenDownZ} F${params.gcodeFeedRate} ; Pen down`);
   lines.push("");
   lines.push("; Begin drawing spirograph");
 
-  let totalDistance = 0;
-  let lastPos = start;
-  for (let i = 1; i < exportPts.length; i++) {
-    const pos = transform(exportPts[i].x, exportPts[i].y);
-    const dx = pos.x - lastPos.x;
-    const dy = pos.y - lastPos.y;
-    totalDistance += Math.sqrt(dx * dx + dy * dy);
-    lines.push(`G1 X${pos.x} Y${pos.y}`);
-    lastPos = pos;
+  let distance = 0;
+  for (let i = 1; i < count; i++) {
+    distance += Math.hypot(xy[i * 2] - xy[i * 2 - 2], xy[i * 2 + 1] - xy[i * 2 - 1]);
+    lines.push(`G1 X${mm(xy[i * 2])} Y${mm(xy[i * 2 + 1])}`);
   }
 
   lines.push("");
@@ -103,33 +165,19 @@ export function generateGCode(params: SpirographParams): GCodeResult {
   lines.push("M84 ; Disable steppers (optional)");
   lines.push("");
   lines.push("; Statistics:");
-  lines.push(`; Drawing distance: ${Math.round(totalDistance)} mm`);
-  const estimatedSeconds = (totalDistance / params.gcodeFeedRate) * 60;
+  lines.push(`; Drawing distance: ${Math.round(distance)} mm`);
+  const estimatedSeconds = (distance / params.gcodeFeedRate) * 60;
   const minutes = Math.floor(estimatedSeconds / 60);
   const seconds = Math.round(estimatedSeconds % 60);
   lines.push(`; Estimated draw time: ${minutes}m ${seconds}s`);
 
-  return {
-    text: lines.join("\n"),
-    pointsExported: exportPts.length,
-    pointsTotal: pts.length,
-    distanceMm: totalDistance,
-    estimatedSeconds,
-    scaleFactor: scale
-  };
+  return { text: lines.join("\n"), pointsExported: count, distanceMm: distance, estimatedSeconds };
 }
 
-export function downloadGCode(params: SpirographParams) {
+export function downloadGCode(params: SpirographParams): GCodeResult {
   const result = generateGCode(params);
-  if (!result.text) return result;
-  const blob = new Blob([result.text], { type: "text/plain" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `spirograph_${Date.now()}.gcode`;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  if (result.pointsExported > 0) {
+    downloadBlob(new Blob([result.text], { type: "text/plain" }), `spirograph_${Date.now()}.gcode`);
+  }
   return result;
 }

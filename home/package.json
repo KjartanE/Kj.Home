@@ -20,9 +20,11 @@
     "butterchurn": "^2.6.7",
     "butterchurn-presets": "^2.4.7",
     "clsx": "^2.1.1",
-    "next": "16.3.5",
+    "delaunator": "^5.1.0",
+    "next": "16.4.6",
     "react": "19.0.0",
     "react-dom": "19.0.0",
+    "simplex-noise": "^4.0.3",
     "three": "^0.173.0"
   },
   "devDependencies": {
