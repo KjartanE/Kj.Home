@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { Action, Actions } from "@/components/ui/action";
 import { captionOf, setSizeOf, sheetNumberOf } from "@/constants/sheets";
 import { cn } from "@/lib/utils";
@@ -23,13 +23,16 @@ function useCanFullscreen(): boolean {
 /**
  * The Rail below the Tabs: the open sheet's title block (its Caption, Sheet number, status line and who drew
  * it), the actions every sheet shares, then its own Controls. The sheet is a Sketch, a Genuary year's cover or a
- * Day: a Day is titled by its prompt, with the prompt's longer line under it. On narrow screens the whole panel
- * scrolls, so the title block never squeezes the Controls out.
+ * Day: a Day is titled by its prompt, with the prompt's longer line under it. The whole panel scrolls, so the title
+ * block never squeezes the Controls out, and each sheet opens at the top of it.
  *
  * On wide screens everything here is lettered onto the Paper's ruling, one 24px lane per line between two
- * heavy rules: the title block's lines are drawn on heavy rules, sections are one empty lane apart, and only
- * the Controls scroll. They snap to their rows, and their height is trimmed to whole lanes, so they always
- * come to rest in their lanes.
+ * heavy rules: the title block's lines are drawn on heavy rules and sections are one empty lane apart. Too short
+ * for it all, the panel scrolls in lanes, as About does: each row of the title block, the actions and each row of
+ * the Controls snap to the heavy rule a lane under the line beneath the Tabs, and the panel stops on a heavy rule,
+ * so the end of the scroll comes to rest in its lanes too. What it holds keeps the Rail's whole width, so a scrollbar
+ * that takes room (one always shown, not one that shows only while scrolling) covers part of the right margin rather
+ * than pulling the title block and the Controls off their rules.
  */
 export function RailDetails() {
   const { sheet, still, paused, pausedForReducedMotion, setPaused, reset } = usePlayback();
@@ -37,6 +40,12 @@ export function RailDetails() {
   const { setControls, setStatus } = useSlotSetters();
   const canFullscreen = useCanFullscreen();
   const caption = sheet ? captionOf(sheet) : null;
+  const panel = useRef<HTMLElement>(null);
+
+  // A sheet opens with its title block in view, however far down the last one was scrolled.
+  useLayoutEffect(() => {
+    if (panel.current) panel.current.scrollTop = 0;
+  }, [sheet]);
 
   const enterFullscreen = useCallback(() => {
     if (!stage) return;
@@ -51,17 +60,18 @@ export function RailDetails() {
 
   return (
     <aside
+      ref={panel}
       aria-label={sheet?.kind === "sketch" ? "Sketch" : "Genuary"}
       className={
         sheet
-          ? "flex max-h-[40dvh] min-h-0 flex-col overflow-y-auto border-t border-ink wide:col-start-1 wide:row-start-2 wide:max-h-none wide:overflow-visible"
+          ? "flex max-h-[40dvh] min-h-0 flex-col overflow-y-auto border-t border-ink wide:col-start-1 wide:row-start-2 wide:mb-[mod(100dvh,1.5rem)] wide:max-h-none wide:snap-y wide:snap-mandatory wide:scroll-pt-[calc(1.5rem-1px)] wide:overflow-x-hidden"
           : // Nothing to show, but on wide screens it still rules the line under the Tabs.
             "hidden wide:col-start-1 wide:row-start-2 wide:block wide:border-t"
       }>
       {sheet && caption && (
         // One empty lane below the line under the Tabs (the line's own pixel included), so the title block
         // starts on a heavy rule.
-        <div className="shrink-0 px-3 pt-[calc(1.5rem-1px)] wide:px-6">
+        <div className="shrink-0 px-3 pt-[calc(1.5rem-1px)] wide:w-[18rem] wide:px-6">
           {/* 1px wider and taller than its lanes, so its right and bottom sides land on heavy rules too. */}
           <div className="-mb-px grid w-[calc(100%+1px)] grid-cols-[minmax(0,1fr)_4.5rem] border-r border-b border-ink">
             <Cell label="title">
@@ -102,7 +112,7 @@ export function RailDetails() {
               <p>kj</p>
             </Cell>
           </div>
-          <Actions className="mt-6">
+          <Actions className="mt-6 snap-start">
             {!still && <Action onClick={() => setPaused(!paused)}>{paused ? "play" : "pause"}</Action>}
             {/* A cover has nothing to start over. */}
             {sheet.kind !== "cover" && <Action onClick={reset}>reset</Action>}
@@ -110,10 +120,7 @@ export function RailDetails() {
           </Actions>
         </div>
       )}
-      <div
-        ref={setControls}
-        className="shrink-0 px-3 pb-6 *:snap-start wide:mb-[mod(100dvh,24px)] wide:min-h-0 wide:flex-1 wide:shrink wide:snap-y wide:snap-mandatory wide:overflow-y-auto wide:px-6"
-      />
+      <div ref={setControls} className="shrink-0 px-3 pb-6 *:snap-start wide:w-[18rem] wide:px-6" />
     </aside>
   );
 }
@@ -121,12 +128,17 @@ export function RailDetails() {
 /**
  * One cell of the title block, ruled along its top and left (the block rules the right and bottom). Its small
  * capital label takes the first lane and each line of its value one lane after that, so a cell is 48px tall
- * with one line of value and 72px with two, and every cell line is a heavy rule.
+ * with one line of value and 72px with two, and every cell line is a heavy rule, where the scrolling panel can
+ * come to rest.
  */
 function Cell({ label, className, children }: { label: string; className?: string; children: ReactNode }) {
   return (
-    <div className={cn("relative min-w-0 border-t border-l pt-[23px] pr-2 pl-[7px]", className)}>
-      <span className="absolute top-1 left-[7px] text-label text-ink-soft uppercase">{label}</span>
+    <div
+      className={cn(
+        "relative min-w-0 snap-start border-t border-l pt-[calc(1.5rem-1px)] pr-2 pl-[calc(0.5rem-1px)]",
+        className
+      )}>
+      <span className="absolute top-1 left-[calc(0.5rem-1px)] text-label text-ink-soft uppercase">{label}</span>
       {children}
     </div>
   );

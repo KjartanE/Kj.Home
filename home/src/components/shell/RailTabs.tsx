@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { Register, RegisterCell } from "@/components/ui/register";
 import { DAYS_IN_JANUARY, GENUARY, type GenuaryYear } from "@/constants/genuary";
 import { coverTab, dayTab, firstTabOf, setOf, sheetAt, type SetKey } from "@/constants/sheets";
@@ -29,8 +29,9 @@ interface Visit {
  * their Sheet numbers, eight to a row, so the Sketches 01 to 17 take three rows and a Genuary year's 00 (its cover) to
  * 31 fill four. The index is as tall as its longer column. The Rail's edge is drawn by the Stage.
  *
- * Narrow screens run it across the top in two strips that scroll sideways on their own: the name and the Sets, then
- * the open Set's Tabs.
+ * Narrow screens run it across the top in two strips: the name, with the open Set named on the right as a pick of the
+ * Sets, then the open Set's Tabs, a register that scrolls sideways, filling its strip's lane between the strip's own
+ * rule and the line under the Tabs.
  */
 export function RailTabs() {
   const pathname = usePathname();
@@ -52,25 +53,28 @@ export function RailTabs() {
   const setHref = (set: SetKey) =>
     `/${set !== "sketches" && set === openSet ? set : (visit.last[set] ?? firstTabOf(set))}`;
 
-  // On narrow screens the strips scroll sideways: keep the open Set and Tab in view. Only the strips scroll.
+  // On narrow screens the Tabs' strip scrolls sideways: keep the open Tab in view. Only the strip scrolls.
   useEffect(() => {
-    for (const strip of nav.current?.querySelectorAll<HTMLElement>("[data-strip]") ?? []) {
-      const open = strip.querySelector<HTMLElement>("[aria-current]");
-      if (!open || strip.scrollWidth <= strip.clientWidth) continue;
-      const hidden =
-        open.offsetLeft < strip.scrollLeft || open.offsetLeft + open.offsetWidth > strip.scrollLeft + strip.clientWidth;
-      if (hidden) strip.scrollLeft = open.offsetLeft - 12;
-    }
+    const strip = nav.current?.querySelector<HTMLElement>("[data-strip]");
+    const open = strip?.querySelector<HTMLElement>("[aria-current]");
+    if (!strip || !open || strip.scrollWidth <= strip.clientWidth) return;
+    const hidden =
+      open.offsetLeft < strip.scrollLeft || open.offsetLeft + open.offsetWidth > strip.scrollLeft + strip.clientWidth;
+    // Scrolled to sit as far in from the strip's edge as its padding.
+    if (hidden) strip.scrollLeft = open.offsetLeft - Number.parseFloat(getComputedStyle(strip).paddingLeft);
   }, [pathname, openSet]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     const step = NEXT_KEYS.includes(event.key) ? 1 : PREVIOUS_KEYS.includes(event.key) ? -1 : 0;
     if (!step || !nav.current) return;
-    const links = Array.from(nav.current.querySelectorAll("a"));
-    const current = links.indexOf(document.activeElement as HTMLAnchorElement);
+    // Only what shows: on narrow screens the Sets' pick, and the Sets themselves while its list is open.
+    const stops = Array.from(nav.current.querySelectorAll<HTMLElement>("a, button")).filter(
+      (stop) => stop.getClientRects().length > 0
+    );
+    const current = stops.indexOf(document.activeElement as HTMLElement);
     if (current === -1) return;
     event.preventDefault();
-    links[Math.min(Math.max(current + step, 0), links.length - 1)].focus();
+    stops[Math.min(Math.max(current + step, 0), stops.length - 1)].focus();
   };
 
   return (
@@ -78,19 +82,21 @@ export function RailTabs() {
       ref={nav}
       aria-label="Tabs"
       onKeyDown={onKeyDown}
-      // min-w-0: the strips' unbroken lines mustn't widen the page's column; they scroll inside it instead.
+      // min-w-0: the strips' unbroken lines mustn't widen the page's column: the Tabs scroll inside it instead, and the
+      // name gives way to the Sets' pick.
       className="flex min-w-0 flex-col border-b border-ink wide:col-start-1 wide:row-start-1 wide:grid wide:grid-cols-[4.5rem_10.5rem] wide:border-b-0 wide:px-6 wide:pt-6">
-      {/* The name and the Sets: one strip on narrow screens; on wide ones, the name's lane and the Sets' column. */}
-      <div
-        data-strip
-        className="relative flex items-baseline gap-x-[2ch] overflow-x-auto px-3 py-2 whitespace-nowrap wide:contents">
+      {/*
+       * The name and the Sets: on narrow screens one strip, the name on the left and the open Set's pick on the right;
+       * on wide ones, the name's lane and the Sets' column.
+       */}
+      <div className="flex items-baseline gap-x-[2ch] px-3 py-2 whitespace-nowrap wide:contents">
         <Tab
           href={`/${ABOUT_TAB}`}
           label="kjartan einarsson"
           open={pathname === `/${ABOUT_TAB}`}
-          className="wide:col-span-2"
+          className="min-w-0 shrink wide:col-span-2"
         />
-        <ul aria-label="Sets" className="flex items-baseline gap-x-[2ch] wide:col-start-1 wide:row-start-3 wide:block">
+        <ul aria-label="Sets" className="hidden wide:col-start-1 wide:row-start-3 wide:block">
           <li>
             <SetLink href={setHref("sketches")} open={openSet === "sketches"}>
               sketches
@@ -114,6 +120,7 @@ export function RailTabs() {
             </li>
           ))}
         </ul>
+        <SetPick openSet={openSet} setHref={setHref} />
       </div>
       {/*
        * The rule under the name, across the whole Rail on the heavy line a lane below it, where the index starts and the
@@ -123,10 +130,14 @@ export function RailTabs() {
         aria-hidden="true"
         className="hidden wide:col-span-2 wide:row-start-2 wide:-mx-6 wide:mt-6 wide:-mb-px wide:block wide:border-t wide:border-ink"
       />
-      {/* The open Set's Tabs, behind a rule on the heavy line at 96px, taking the Rail's margin out to its edge. */}
+      {/*
+       * The open Set's Tabs, behind a rule on the heavy line at 96px, taking the Rail's margin out to its edge. On narrow
+       * screens the register fills the lane under the strip's own rule, and the line under the Tabs overlaps the strip's
+       * last pixel, so it lands where the cells' bottom rule would, as it does under the register on wide screens.
+       */}
       <div
         data-strip
-        className="relative overflow-x-auto border-t border-ink px-3 py-2 whitespace-nowrap wide:col-start-2 wide:row-start-3 wide:-mr-6 wide:overflow-visible wide:border-t-0 wide:border-l wide:p-0">
+        className="relative -mb-px overflow-x-auto border-t border-ink px-3 whitespace-nowrap wide:col-start-2 wide:row-start-3 wide:-mr-6 wide:mb-0 wide:overflow-visible wide:border-t-0 wide:border-l wide:p-0">
         {year ? <YearRegister year={year} tab={tab} /> : <SketchRegister tab={tab} />}
       </div>
     </nav>
@@ -154,7 +165,9 @@ interface IndexCell {
  * it, the column rule to its left and the Rail's edge right of its last column, so its last column draws no right rule
  * of its own. Below its last row is the line under the Tabs when it is at least as tall as the Sets beside it (the
  * Sketches' three rows, a Genuary year's four), so that row draws no bottom rule; a shorter one closes itself. On
- * narrow screens it rules its own top and left.
+ * narrow screens it is one row between the strip's rule and the line under the Tabs, so it rules only its left and
+ * its cells only their right. It is as wide as its cells rather than the strip, so the strip's padding follows its
+ * last cell when the strip scrolls.
  */
 function IndexRegister({ label, cells, tab }: { label: string; cells: readonly IndexCell[]; tab: string }) {
   const rows = Math.ceil(cells.length / REGISTER_COLUMNS);
@@ -162,7 +175,7 @@ function IndexRegister({ label, cells, tab }: { label: string; cells: readonly I
   return (
     <Register
       label={label}
-      className="flex border-t border-l border-ink wide:mt-px wide:-mb-px wide:grid wide:auto-rows-[1.5rem] wide:grid-cols-[repeat(8,1.5rem)] wide:border-0">
+      className="flex w-max border-l border-ink wide:mt-px wide:-mb-px wide:grid wide:auto-rows-[1.5rem] wide:grid-cols-[repeat(8,1.5rem)] wide:border-0">
       {cells.map((cell, n) => (
         <RegisterCell
           key={cell.address}
@@ -171,6 +184,7 @@ function IndexRegister({ label, cells, tab }: { label: string; cells: readonly I
           open={tab === cell.address}
           href={cell.href}
           className={cn(
+            "border-b-0 wide:border-b",
             n >= lastRow && rows >= SET_LANES && "wide:border-b-0",
             n % REGISTER_COLUMNS === REGISTER_COLUMNS - 1 && "wide:border-r-0"
           )}
@@ -201,7 +215,102 @@ function YearRegister({ year, tab }: { year: GenuaryYear; tab: string }) {
   return <IndexRegister label={`genuary ${year.year}`} cells={cells} tab={tab} />;
 }
 
-function SetLink({ href, open, name, children }: { href: string; open: boolean; name?: string; children: ReactNode }) {
+/** Every Set, as the narrow screens' pick names it: `sketches`, `genuary 2026`. */
+const SETS: readonly { key: SetKey; name: string }[] = [
+  { key: "sketches", name: "sketches" },
+  ...GENUARY.map((entry) => ({ key: coverTab(entry.year), name: `genuary ${entry.year}` }))
+];
+
+/**
+ * The Sets on narrow screens: the open one named on the right of the name's strip, with a ▾. It opens a list of every
+ * Set under it, over the Tabs, drawn as the Rail's dropdowns draw theirs: ink-bordered on the Paper, a lane to each
+ * Set, the open one marked ▸. The Sets in it are links, as they are on wide screens. Opening a sheet, a tap outside
+ * the list, Escape or the focus moving on closes it.
+ */
+function SetPick({ openSet, setHref }: { openSet: SetKey; setHref: (set: SetKey) => string }) {
+  const pathname = usePathname();
+  // Open on the page it was opened on, so opening another sheet closes it.
+  const [openOn, setOpenOn] = useState<string | null>(null);
+  const open = openOn === pathname;
+  const pick = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const list = useId();
+
+  useEffect(() => {
+    if (!open) return;
+    // Caught on the way down, before a Sketch that keeps its pointer to itself can stop it.
+    const onPointerDown = (event: PointerEvent) => {
+      if (!pick.current?.contains(event.target as Node)) setOpenOn(null);
+    };
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      // Focus in the list would be lost with it: it goes back to the pick.
+      if (pick.current?.contains(document.activeElement)) button.current?.focus();
+      setOpenOn(null);
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+
+  return (
+    <div
+      ref={pick}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpenOn(null);
+      }}
+      className="relative ml-auto shrink-0 wide:hidden">
+      <button
+        ref={button}
+        type="button"
+        aria-expanded={open}
+        aria-controls={list}
+        onClick={() => setOpenOn(open ? null : pathname)}
+        className="flex cursor-pointer gap-x-[1ch] text-ink">
+        {SETS.find((set) => set.key === openSet)?.name}
+        <span aria-hidden="true">▾</span>
+      </button>
+      {/* Picking a Set closes the list, even picking the one showing, whose link does nothing. */}
+      <ul
+        id={list}
+        aria-label="Sets"
+        hidden={!open}
+        onClick={() => setOpenOn(null)}
+        className="absolute top-[calc(100%+2px)] right-0 z-50 min-w-32 border border-ink bg-paper py-1">
+        {SETS.map((set) => (
+          <li key={set.key}>
+            {/* Marked ▸ when open, as the Rail's dropdowns mark the option in use, rather than bold. */}
+            <SetLink href={setHref(set.key)} open={set.key === openSet} className="relative pr-2 pl-[3ch] font-normal">
+              {set.key === openSet && (
+                <span aria-hidden="true" className="absolute left-[1ch]">
+                  ▸
+                </span>
+              )}
+              {set.name}
+            </SetLink>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function SetLink({
+  href,
+  open,
+  name,
+  className,
+  children
+}: {
+  href: string;
+  open: boolean;
+  name?: string;
+  className?: string;
+  children: ReactNode;
+}) {
   const pathname = usePathname();
   // A link to the sheet already showing does nothing.
   const onClick = (event: MouseEvent<HTMLAnchorElement>) => {
@@ -213,7 +322,7 @@ function SetLink({ href, open, name, children }: { href: string; open: boolean; 
       aria-label={name}
       aria-current={open ? "true" : undefined}
       onClick={onClick}
-      className={cn("block cursor-pointer text-ink", open && "font-bold")}>
+      className={cn("block cursor-pointer text-ink", open && "font-bold", className)}>
       {children}
     </Link>
   );
@@ -239,7 +348,8 @@ function Tab({ href, label, open, className }: { href: string; label: string; op
         )}>
         {open ? "▸" : ""}
       </span>
-      {label}
+      {/* On a phone too narrow for the name and the Sets' pick, the name gives way. */}
+      <span className="truncate">{label}</span>
     </Link>
   );
 }

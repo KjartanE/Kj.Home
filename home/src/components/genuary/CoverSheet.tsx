@@ -38,7 +38,7 @@ export function CoverSheet({ year }: { year: number }) {
   });
 
   if (!genuary) return null;
-  const layout = box ? coverLayout(box.width, box.height, box.pinX, box.pinY, DAYS_IN_JANUARY) : null;
+  const layout = box ? coverLayout(box.width, box.height, box.pinX, box.pinY, DAYS_IN_JANUARY, box.heavy) : null;
 
   return (
     <div
@@ -100,7 +100,7 @@ function DayCell({ x, y, size, year, number, day }: DayCellProps) {
   const style = { left: x, top: y, width: size + 1, height: size + 1 };
   const inside = (
     <>
-      <span className="absolute top-1 left-[7px] text-label text-ink-soft uppercase">
+      <span className="absolute top-1 left-[calc(0.5rem-1px)] text-label text-ink-soft uppercase">
         {kind ? `${label} · ${kind}` : label}
       </span>
       {still && (
@@ -111,13 +111,14 @@ function DayCell({ x, y, size, year, number, day }: DayCellProps) {
           alt=""
           loading="lazy"
           decoding="async"
-          className="absolute object-contain"
-          style={{ left: 7, top: 27, width: size - 15, height: size - 56 }}
+          // A light square in from the cell's sides, half a light square clear of the corner lane and the prompt's.
+          className="absolute top-[calc(1.75rem-1px)] left-[calc(0.5rem-1px)] object-contain"
+          style={{ width: `calc(${size}px - 1rem + 1px)`, height: `calc(${size}px - 3.5rem)` }}
         />
       )}
       {day && (
         // 22px lines under the lane's 1px rule put the prompt's foot 17px below the rule, as the Rail letters it.
-        <span className="absolute inset-x-0 bottom-0 flex h-6 items-baseline border-t border-ink px-[7px] leading-[22px]">
+        <span className="absolute inset-x-0 bottom-0 flex h-6 items-baseline border-t border-ink px-[calc(0.5rem-1px)] leading-[calc(1.5rem-2px)]">
           <span className="min-w-0 flex-1 truncate">{day.prompt.toLowerCase()}</span>
         </span>
       )}

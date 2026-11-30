@@ -2,14 +2,13 @@
 
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
 import {
   ControlsSlot,
   SketchControls,
   SketchStatus,
   usePlayback,
   useSheetStill,
-  useSlots,
   useStageKeydown
 } from "@/components/shell/contract";
 import { SketchLoading } from "@/components/shell/SketchHost";
@@ -182,18 +181,6 @@ function DayOnStage({ sheet }: { sheet: DaySheet }) {
   const [element, setElement] = useState<HTMLDivElement | null>(null);
   const box = useSheetBox(element);
   const [portControls, setPortControls] = useState<HTMLDivElement | null>(null);
-  const { controls } = useSlots();
-  // The port's Controls arrive after the Day's own, above them: the Rail's snapping would hold the Day's in view and
-  // open the Controls part-way down. When they arrive, start the Controls at the top.
-  useEffect(() => {
-    if (!portControls || !controls) return;
-    const observer = new MutationObserver(() => {
-      controls.scrollTop = 0;
-      observer.disconnect();
-    });
-    observer.observe(portControls, { childList: true });
-    return () => observer.disconnect();
-  }, [portControls, controls]);
   const { still, paused, setPaused } = usePlayback();
   // A picture doesn't move, whatever the Day does live.
   const showingPicture = showing?.kind === "picture";
@@ -227,10 +214,18 @@ function DayOnStage({ sheet }: { sheet: DaySheet }) {
   });
 
   const livePlate: PlateBox | null =
-    box && day.live ? livePlateBox(box.width, box.height, box.pinX, box.pinY, ...day.live.dimensions) : null;
+    box && day.live ? livePlateBox(box.width, box.height, box.pinX, box.pinY, ...day.live.dimensions, box.heavy) : null;
   const picturePlate: PlateBox | null =
     box && showing?.kind === "picture"
-      ? picturePlateBox(box.width, box.height, box.pinX, box.pinY, showing.picture.width, showing.picture.height)
+      ? picturePlateBox(
+          box.width,
+          box.height,
+          box.pinX,
+          box.pinY,
+          showing.picture.width,
+          showing.picture.height,
+          box.heavy
+        )
       : null;
 
   return (

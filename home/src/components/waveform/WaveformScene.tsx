@@ -6,6 +6,7 @@ import { usePaper, usePausedRef } from "@/components/shell/contract";
 import type { Capture } from "@/lib/audio";
 import { observeBox, type PageBox } from "@/lib/observe-size";
 import type { Paper } from "@/lib/paper";
+import { heavyRule } from "@/lib/ruling";
 import { ThreeCleanup } from "@/lib/three/cleanup";
 import { StereoAnalyser } from "./analyser";
 import { waveLayout, type Rule, type Ruling } from "./layout";
@@ -188,7 +189,7 @@ export default function WaveformScene({ capture, grid }: WaveformSceneProps) {
       // exactly between two pixels goes to the upper one, which Chrome shades the darker.
       const pixelsAt = (rule: Rule, size: number) => Math.ceil(centre(rule) - size / 2 - 0.5 - 1e-3) + size / 2;
 
-      const layout = waveLayout(box, rulingAround(container));
+      const layout = waveLayout(box, rulingAround(container), heavyRule());
       const amplitude = layout.amplitude * ratio;
       // A line is a pixel thick: each rests in the pixel at the centre of its rule.
       const leftZero = pixelsAt(layout.leftZero, 1);

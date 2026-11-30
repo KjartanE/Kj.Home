@@ -31,7 +31,7 @@ const Slider = React.forwardRef<React.ElementRef<typeof SliderPrimitive.Root>, S
           key={index}
           aria-label={ariaLabel}
           aria-labelledby={ariaLabelledBy}
-          className="mt-3 block size-[9px] bg-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink"
+          className="mt-3 block size-[calc(0.5rem+1px)] bg-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink"
         />
       ))}
     </SliderPrimitive.Root>
@@ -60,7 +60,11 @@ interface SliderFieldProps {
   className?: string;
 }
 
-/** One Controls row: `label  ─────●──  96`, or with `parse`, `label  ─────●── [ 96 ]`. */
+/**
+ * One Controls row: `label  ─────●──  96`, or with `parse`, `label  ─────●── [ 96 ]`. The value starts two squares
+ * after the track, on a heavy rule, however few characters it has, so a short one (`5`, `1×`) reads with its slider
+ * rather than out at the Rail's edge.
+ */
 function SliderField({
   label,
   value,
@@ -103,9 +107,10 @@ function SliderField({
           format={format ?? String}
           parse={parse}
           disabled={disabled}
+          className="text-left"
         />
       ) : (
-        <span className="truncate text-right tabular-nums">{format ? format(value) : value}</span>
+        <span className="truncate tabular-nums">{format ? format(value) : value}</span>
       )}
     </div>
   );

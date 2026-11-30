@@ -1,14 +1,10 @@
-/** The Paper's heavy rules, and an open Sketch's bold rules, are this far apart in CSS pixels. */
-const HEAVY = 24;
-const BOLD = 120;
-
 /**
  * How the Stage around the canvas is ruled (see `globals.css`). Each rule is a 1px band, placed here by its top edge
  * on the page.
  * - `frame`: in the frame on a wide screen. The Paper's heavy rules run from the page's corner, and the Stage adds
- *   bold ones crossing at its middle (`calc(50% + 59.5px)` starts a band half a pixel before it).
- * - `fullscreen`: the Stage rules itself, heavy and bold, from bands that start at its middle (`calc(50% + 12px)`,
- *   `calc(50% + 60px)`).
+ *   bold ones crossing at its middle (`calc(50% + 3.75rem - 0.5px)` starts a band half a pixel before it).
+ * - `fullscreen`: the Stage rules itself, heavy and bold, from bands that start at its middle (`calc(50% + 0.75rem)`,
+ *   `calc(50% + 3.75rem)`).
  * - `paper`: narrow screens, where only the Paper's heavy rules show, from the page's corner.
  */
 export type Ruling = "frame" | "fullscreen" | "paper";
@@ -63,17 +59,21 @@ function nearestWithin(target: number, step: number, origin: number, from: numbe
  * The row of the crossing the Waveform centres on: the Stage's bold one, or on a narrow screen the Paper's heavy one
  * nearest the middle.
  */
-function crossing({ top, height }: Box, ruling: Ruling): number {
+function crossing({ top, height }: Box, ruling: Ruling, heavy: number): number {
   const middle = top + height / 2;
   if (ruling === "frame") return middle - 0.5;
   if (ruling === "fullscreen") return middle;
-  return nearest(middle - 0.5, HEAVY, 0);
+  return nearest(middle - 0.5, heavy, 0);
 }
 
-/** The layout for a canvas filling `box`, drawn over `ruling`. */
-export function waveLayout(box: Box, ruling: Ruling): WaveLayout {
+/**
+ * The layout for a canvas filling `box`, drawn over `ruling`: the Paper's heavy rules `heavy` pixels apart (1.5rem),
+ * an open Sketch's bold rules every fifth.
+ */
+export function waveLayout(box: Box, ruling: Ruling, heavy: number): WaveLayout {
+  const bold = 5 * heavy;
   const halfWidth = box.width / 2;
-  const cross = crossing(box, ruling);
+  const cross = crossing(box, ruling, heavy);
   // The crossing is the Stage's own except on narrow screens; the heavy rules are the Paper's from the page's
   // corner, except fullscreen, where the Stage draws them from its middle.
   const crossRule = (at: number): Rule => ({ at, stage: ruling !== "paper" });
@@ -83,16 +83,16 @@ export function waveLayout(box: Box, ruling: Ruling): WaveLayout {
   const bottom = box.top + box.height - 1;
 
   // A heavy rule above the left channel's zero, as near as the ruling allows to 0.1 of the half-width.
-  const rightZero = nearestWithin(cross - 0.1 * halfWidth, HEAVY, heavyOrigin, box.top, cross - HEAVY / 2);
+  const rightZero = nearestWithin(cross - 0.1 * halfWidth, heavy, heavyOrigin, box.top, cross - heavy / 2);
 
   // Where the spectrum's floor always was, half the half-width down: on the nearest bold rule if that is a bold
   // square or more down and still on the canvas, otherwise on the nearest heavy one.
   const floorTarget = cross + halfWidth / 2;
   const boldFloor =
-    ruling !== "paper" && Math.round(halfWidth / 2 / BOLD) >= 1
-      ? nearestWithin(floorTarget, BOLD, cross, cross + BOLD, bottom)
+    ruling !== "paper" && Math.round(halfWidth / 2 / bold) >= 1
+      ? nearestWithin(floorTarget, bold, cross, cross + bold, bottom)
       : null;
-  const heavyFloor = nearestWithin(floorTarget, HEAVY, heavyOrigin, cross + HEAVY / 2, bottom);
+  const heavyFloor = nearestWithin(floorTarget, heavy, heavyOrigin, cross + heavy / 2, bottom);
 
   // On a canvas too small for one, a rule falls back on the crossing.
   return {

@@ -188,7 +188,7 @@ export function NumberField({
       onPointerCancel={onPointerCancel}
       className={cn(
         "block h-6 w-full min-w-0 cursor-ew-resize touch-pan-y bg-transparent p-0 text-right leading-6 text-ink tabular-nums select-none",
-        "decoration-dotted underline-offset-4 hover:underline focus:cursor-text focus:no-underline focus:select-text",
+        "decoration-dotted underline-offset-[0.25rem] hover:underline focus:cursor-text focus:no-underline focus:select-text",
         "disabled:cursor-default disabled:text-ink-soft disabled:no-underline",
         className
       )}

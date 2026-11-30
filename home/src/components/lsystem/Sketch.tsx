@@ -7,7 +7,7 @@ import { useStatusLine } from "@/hooks/useStatusLine";
 import { downloadBlob } from "@/lib/download";
 import { bufferSize, observeBox } from "@/lib/observe-size";
 import { onPaper } from "@/lib/paper";
-import { heavyRuleNear } from "@/lib/ruling";
+import { heavyRule, heavyRuleNear } from "@/lib/ruling";
 import { Controls } from "./Controls";
 import { drawSystem, generationsLimit, type Drawing } from "./engine";
 import { estimatePlot, lsystemGCode } from "./plot";
@@ -25,7 +25,7 @@ interface Frame {
 }
 
 /** The drawing keeps two heavy squares of Paper around it, less on a small Stage. */
-const MARGIN = 48;
+const MARGIN_SQUARES = 2;
 
 /** Draws `drawing` fitted inside `frame`, centred on its pin, in `ink` on the Paper's ruling or on `background`. */
 function paint(
@@ -46,7 +46,7 @@ function paint(
   }
   if (drawing.points === 0) return;
 
-  const margin = Math.min(MARGIN, Math.min(frame.width, frame.height) * 0.1);
+  const margin = Math.min(MARGIN_SQUARES * heavyRule(), Math.min(frame.width, frame.height) * 0.1);
   const { box } = drawing;
   const width = box.maxX - box.minX;
   const height = box.maxY - box.minY;

@@ -4,6 +4,11 @@
  * kj.home is a drawing sheet: white Paper ruled like graph paper, ink, one monospace font, nothing that moves. On the
  * dark Paper it is dark grey and the ink white.
  * Sketches draw whatever they like inside the Stage; these rules are for the Chrome around them.
+ *
+ * The sheet is drawn at 120%, as a browser zoomed to 120% would show it: the root's rem is 120% of the browser's text
+ * size, and every measure of the Paper, its ruling and the Chrome is in rem, only hairlines in px. Comments give sizes
+ * at a 16px rem (8px light squares, 24px lanes); on screen they are a fifth larger (9.6px, 28.8px), the 1px lines
+ * still 1px. `src/lib/ruling.ts` reads the ruling's size for the Sketches that draw on it.
  */
 
 /*
@@ -43,8 +48,11 @@
   --blur-*: initial;
   --animate-*: initial;
 
-  /* The Rail sits beside the Stage from here up; below it, Tabs run across the top. */
-  --breakpoint-wide: 56.25rem;
+  /*
+   * The Rail sits beside the Stage from here up; below it, Tabs run across the top. A media query's rem is the
+   * browser's text size, not the root's, so this is 1080px: a fifth wider than 900px, as the Rail is.
+   */
+  --breakpoint-wide: 67.5rem;
 
   /*
    * Chrome text is lettered onto the Paper's ruling. IBM Plex Mono is 0.6em wide, so at 13⅓px every character
@@ -69,6 +77,9 @@
   :root {
     color-scheme: light;
 
+    /* Everything is drawn at 120% of the browser's text size: a 19.2px rem where that is 16px. */
+    font-size: 120%;
+
     /*
      * The Paper's ruling: 1px lines every 8px and a heavier warm line every 24px (every third), measured
      * from the top-left corner. The heavy rules are as far apart as a line of Chrome text, so every line
@@ -79,7 +90,7 @@
       linear-gradient(to bottom, var(--color-rule-major) 1px, transparent 1px),
       linear-gradient(to right, var(--color-rule) 1px, transparent 1px),
       linear-gradient(to bottom, var(--color-rule) 1px, transparent 1px);
-    --paper-ruling-size: 24px 24px, 24px 24px, 8px 8px, 8px 8px;
+    --paper-ruling-size: 1.5rem 1.5rem, 1.5rem 1.5rem, 0.5rem 0.5rem, 0.5rem 0.5rem;
 
     /*
      * An open sheet's bold rules, over the Paper wherever the sheet leaves it bare: a darker warm line every 120px
@@ -89,7 +100,7 @@
     --stage-ruling:
       linear-gradient(to right, var(--color-rule-bold) 1px, transparent 1px),
       linear-gradient(to bottom, var(--color-rule-bold) 1px, transparent 1px);
-    --stage-ruling-size: 120px 120px, 120px 120px;
+    --stage-ruling-size: 7.5rem 7.5rem, 7.5rem 7.5rem;
   }
 
   /*
@@ -169,14 +180,14 @@
 /*
  * On wide screens, where the frame's centre is a heavy-rule crossing, the Stage adds the bold rules behind an open
  * sheet (a Sketch, a Genuary cover or a Day).
- * The space inside the frame is an odd number of pixels across, so 59.5px past the middle puts a 1px line's
- * centre on the frame's centre.
+ * The space inside the frame is whole pairs of heavy squares less a pixel across, so half a bold square less half a
+ * pixel past the middle puts a 1px line's centre on the frame's centre.
  */
 [data-stage][data-sheet] {
   @variant wide {
     background-image: var(--stage-ruling);
     background-size: var(--stage-ruling-size);
-    background-position: calc(50% + 59.5px) calc(50% + 59.5px);
+    background-position: calc(50% + 3.75rem - 0.5px) calc(50% + 3.75rem - 0.5px);
   }
 }
 
@@ -208,7 +219,7 @@
   background-color: var(--color-paper);
   background-image: var(--paper-ruling);
   background-size: var(--paper-ruling-size);
-  background-position: calc(50% + 12px) calc(50% + 12px);
+  background-position: calc(50% + 0.75rem) calc(50% + 0.75rem);
 }
 
 /* Fullscreen, a sheet's bold rules cross at the centre too. */
@@ -216,10 +227,10 @@
   background-image: var(--stage-ruling), var(--paper-ruling);
   background-size: var(--stage-ruling-size), var(--paper-ruling-size);
   background-position:
-    calc(50% + 60px) calc(50% + 60px),
-    calc(50% + 60px) calc(50% + 60px),
-    calc(50% + 12px) calc(50% + 12px),
-    calc(50% + 12px) calc(50% + 12px),
-    calc(50% + 12px) calc(50% + 12px),
-    calc(50% + 12px) calc(50% + 12px);
+    calc(50% + 3.75rem) calc(50% + 3.75rem),
+    calc(50% + 3.75rem) calc(50% + 3.75rem),
+    calc(50% + 0.75rem) calc(50% + 0.75rem),
+    calc(50% + 0.75rem) calc(50% + 0.75rem),
+    calc(50% + 0.75rem) calc(50% + 0.75rem),
+    calc(50% + 0.75rem) calc(50% + 0.75rem);
 }

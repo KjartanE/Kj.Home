@@ -29,7 +29,7 @@ export function About() {
   ];
 
   return (
-    <article className="h-full overflow-y-auto px-4 py-5 wide:snap-y wide:snap-mandatory wide:scroll-pt-[23px] wide:pt-[23px] wide:pr-6 wide:pb-6 wide:pl-[31px]">
+    <article className="h-full overflow-y-auto px-4 py-5 wide:snap-y wide:snap-mandatory wide:scroll-pt-[calc(1.5rem-1px)] wide:pt-[calc(1.5rem-1px)] wide:pr-6 wide:pb-6 wide:pl-[calc(2rem-1px)]">
       <div className="max-w-[72ch] space-y-6 *:snap-start">
         <header>
           <h1 className="font-bold">{personal.name}</h1>
@@ -70,7 +70,7 @@ export function About() {
               )}
               <a
                 href={link.href}
-                className="underline decoration-1 underline-offset-[7px]"
+                className="underline decoration-1 underline-offset-[0.4375rem]"
                 {...(link.external ? { target: "_blank", rel: "noopener noreferrer" } : {})}
                 {...(link.download ? { download: "" } : {})}>
                 {link.label}

@@ -5,7 +5,10 @@ import * as AccordionPrimitive from "@radix-ui/react-accordion";
 
 import { cn } from "@/lib/utils";
 
-/** Collapsible groups of Controls: `▸ shape` closed, `▾ shape` open. Opens and closes instantly. */
+/**
+ * Collapsible groups of Controls: `▸ SHAPE` closed, `▾ SHAPE` open. Opens and closes instantly. The title is lettered
+ * as a group's title is (`ControlGroup`), in the title block's small capitals, but in ink, since it is a button.
+ */
 
 const Accordion = AccordionPrimitive.Root;
 
@@ -20,17 +23,28 @@ const AccordionTrigger = React.forwardRef<
   React.ComponentPropsWithoutRef<typeof AccordionPrimitive.Trigger>
 >(({ className, children, ...props }, ref) => (
   <AccordionPrimitive.Header className="flex snap-start">
+    {/*
+     * The whole row and the empty lane above it take the pointer. It answers like an Action, on the title alone: a
+     * mouse over the row underlines the title, and pressing inks `▾ SHAPE` solid.
+     */}
     <AccordionPrimitive.Trigger
       ref={ref}
-      className={cn("group flex flex-1 cursor-pointer items-baseline gap-[1ch] pt-6 text-left text-ink", className)}
+      className={cn(
+        "group flex flex-1 cursor-pointer items-baseline pt-6 text-left text-ink [-webkit-tap-highlight-color:transparent]",
+        className
+      )}
       {...props}>
-      <span aria-hidden="true" className="group-data-[state=open]:hidden">
-        ▸
+      <span className="flex items-baseline gap-[1ch] group-active:bg-ink group-active:text-paper">
+        <span aria-hidden="true" className="group-data-[state=open]:hidden">
+          ▸
+        </span>
+        <span aria-hidden="true" className="hidden group-data-[state=open]:inline">
+          ▾
+        </span>
+        <span className="text-label uppercase underline-offset-[0.25rem] group-hover:underline group-active:no-underline">
+          {children}
+        </span>
       </span>
-      <span aria-hidden="true" className="hidden group-data-[state=open]:inline">
-        ▾
-      </span>
-      {children}
     </AccordionPrimitive.Trigger>
   </AccordionPrimitive.Header>
 ));

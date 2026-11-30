@@ -1,20 +1,20 @@
-import { HEAVY_RULE } from "@/lib/ruling";
+import { wholeSquares } from "@/lib/ruling";
 
 /*
- * Where a Genuary sheet puts things on the Stage. Everything is measured in heavy squares from the heavy crossing
- * nearest the Stage's centre (the pin), and centred on it, so every side drawn in ink falls on a heavy rule. A side
- * half a span from the pin lands on a rule when the span is whole pairs of heavy squares, or an even number of
- * whole heavy squares.
+ * Where a Genuary sheet puts things on the Stage. Everything is measured in heavy squares (`heavy` pixels apart) from
+ * the heavy crossing nearest the Stage's centre (the pin), and centred on it, so every side drawn in ink falls on a
+ * heavy rule. A side half a span from the pin lands on a rule when the span is whole pairs of heavy squares, or an
+ * even number of whole heavy squares.
  */
 
+/** Cover cells, largest first, in whole heavy squares: 12 (288px) down to 4 (96px). */
+const CELL_SQUARES = [12, 11, 10, 9, 8, 7, 6, 5, 4];
+const SMALLEST_CELL = 4;
+
 /** At least a heavy square of Paper is left around, counting the frame's own pixel as the Stage frame does. */
-const ROOM = 2 * HEAVY_RULE - 1;
-const SMALLEST_CELL = 96;
-/**
- * Cover cells, largest first, whole heavy squares from 288px down to 96px. A list rather than a loop that steps by
- * HEAVY_RULE: Turbopack's dev build (Next 16.4) leaves an imported name in a for loop's update clause unbound.
- */
-const CELL_SIZES = Array.from({ length: (288 - SMALLEST_CELL) / HEAVY_RULE + 1 }, (_, i) => 288 - i * HEAVY_RULE);
+function roomAround(heavy: number): number {
+  return 2 * heavy - 1;
+}
 
 export interface Cell {
   x: number;
@@ -33,9 +33,9 @@ export interface CoverLayout {
   scrolls: boolean;
 }
 
-/** Whether `count` spans of `size`, centred on the pin, put both their ends on heavy rules. */
-function centresOnRules(count: number, size: number): boolean {
-  return ((count * size) / 2) % HEAVY_RULE === 0;
+/** Whether `count` spans of `squares` heavy squares, centred on the pin, put both their ends on heavy rules. */
+function centresOnRules(count: number, squares: number): boolean {
+  return (count * squares) % 2 === 0;
 }
 
 function place(count: number, columns: number, cell: number, left: number, top: number): Cell[] {
@@ -47,33 +47,42 @@ function place(count: number, columns: number, cell: number, left: number, top: 
 
 /**
  * A cover sheet: `count` cells, as large as lets every one fit on the Stage with a heavy square of Paper around,
- * centred on the pin across and down. On a Stage too small for even 96px cells, 96px cells run in rows from the first
+ * centred on the pin across and down. On a Stage too small for even 4-square cells, those run in rows from the first
  * heavy rule a square down, centred across, and the sheet scrolls.
  */
-export function coverLayout(width: number, height: number, pinX: number, pinY: number, count: number): CoverLayout {
-  for (const cell of CELL_SIZES) {
-    let columns = Math.min(count, Math.floor((width - ROOM) / cell));
+export function coverLayout(
+  width: number,
+  height: number,
+  pinX: number,
+  pinY: number,
+  count: number,
+  heavy: number
+): CoverLayout {
+  const room = roomAround(heavy);
+  for (const squares of CELL_SQUARES) {
+    const cell = squares * heavy;
+    let columns = Math.min(count, wholeSquares(width - room, cell));
     if (columns < 1) continue;
-    if (!centresOnRules(columns, cell)) columns -= 1;
+    if (!centresOnRules(columns, squares)) columns -= 1;
     if (columns < 1) continue;
     let rows = Math.ceil(count / columns);
     // An odd number of rows of a single heavy square's odd multiple centres between rules: add an empty row.
-    if (!centresOnRules(rows, cell)) rows += 1;
-    if (rows * cell > height - ROOM) continue;
-    const left = pinX - (columns * cell) / 2;
-    const top = pinY - (rows * cell) / 2;
+    if (!centresOnRules(rows, squares)) rows += 1;
+    if (rows * squares > wholeSquares(height - room, heavy)) continue;
+    const left = pinX - ((columns * squares) / 2) * heavy;
+    const top = pinY - ((rows * squares) / 2) * heavy;
     return { cell, cells: place(count, columns, cell, left, top), height, top, scrolls: false };
   }
-  const cell = SMALLEST_CELL;
-  let columns = Math.max(1, Math.min(count, Math.floor((width - ROOM) / cell)));
-  if (!centresOnRules(columns, cell)) columns = Math.max(1, columns - 1);
+  const cell = SMALLEST_CELL * heavy;
+  let columns = Math.max(1, Math.min(count, wholeSquares(width - room, cell)));
+  if (!centresOnRules(columns, SMALLEST_CELL)) columns = Math.max(1, columns - 1);
   const rows = Math.ceil(count / columns);
-  const left = pinX - (columns * cell) / 2;
-  const top = pinY - Math.floor((pinY - HEAVY_RULE) / HEAVY_RULE) * HEAVY_RULE;
+  const left = pinX - ((columns * SMALLEST_CELL) / 2) * heavy;
+  const top = pinY - wholeSquares(pinY - heavy, heavy) * heavy;
   return {
     cell,
     cells: place(count, columns, cell, left, top),
-    height: Math.max(height, top + rows * cell + HEAVY_RULE),
+    height: Math.max(height, top + rows * cell + heavy),
     top,
     scrolls: true
   };
@@ -98,19 +107,22 @@ function fitPlate(
   pinY: number,
   shapeWidth: number,
   shapeHeight: number,
-  largest: number
+  largest: number,
+  heavy: number
 ): PlateBox {
-  const pair = 2 * HEAVY_RULE;
-  const scale = Math.min(largest, (width - ROOM) / shapeWidth, (height - ROOM) / shapeHeight);
-  const w = Math.max(pair, Math.floor((shapeWidth * scale) / pair) * pair);
-  const h = Math.max(pair, Math.floor((shapeHeight * scale) / pair) * pair);
+  const pair = 2 * heavy;
+  const room = roomAround(heavy);
+  const scale = Math.min(largest, (width - room) / shapeWidth, (height - room) / shapeHeight);
+  const w = Math.max(1, wholeSquares(shapeWidth * scale, pair)) * pair;
+  const h = Math.max(1, wholeSquares(shapeHeight * scale, pair)) * pair;
   return { x: pinX - w / 2, y: pinY - h / 2, width: w, height: h };
 }
 
 /**
- * A picture's plate: the picture's shape, no bigger than its natural size, fitted inside the Stage with a heavy square
- * of Paper around, each side then shrunk to whole pairs of heavy squares and centred on the pin. The picture is
- * fitted inside it, so a plate of another shape leaves a strip of Paper inside its rule.
+ * A picture's plate: the picture's shape, no bigger than its natural size as the site draws it, fitted inside the Stage
+ * with a heavy square of Paper around, each side then shrunk to whole pairs of heavy squares and centred on the pin.
+ * The picture is fitted inside it, so a plate of another shape leaves a strip of Paper inside its rule. The site draws
+ * a picture's pixel as it draws a pixel of its own measures, a 24th of a heavy square: 1.2 CSS pixels at 120%.
  */
 export function picturePlateBox(
   width: number,
@@ -118,9 +130,10 @@ export function picturePlateBox(
   pinX: number,
   pinY: number,
   pictureWidth: number,
-  pictureHeight: number
+  pictureHeight: number,
+  heavy: number
 ): PlateBox {
-  return fitPlate(width, height, pinX, pinY, pictureWidth, pictureHeight, 1);
+  return fitPlate(width, height, pinX, pinY, pictureWidth, pictureHeight, heavy / 24, heavy);
 }
 
 /**
@@ -134,7 +147,8 @@ export function livePlateBox(
   pinX: number,
   pinY: number,
   shapeWidth: number,
-  shapeHeight: number
+  shapeHeight: number,
+  heavy: number
 ): PlateBox {
-  return fitPlate(width, height, pinX, pinY, shapeWidth, shapeHeight, Infinity);
+  return fitPlate(width, height, pinX, pinY, shapeWidth, shapeHeight, Infinity, heavy);
 }

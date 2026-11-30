@@ -36,7 +36,7 @@ A piece of work described on the résumé, paid or personal. Never a Sketch.
 ### The surface
 
 **Paper**:
-The surface everything sits on, ruled with faint lines every 8px and a heavier warm line every 24px, and, behind an open sheet, a bold line every 120px crossing at the Stage's centre; whatever shows where no Sketch is drawing. It is white with near-black ink, or the dark Paper (dark grey with white ink) when the visitor's system is set to a dark appearance; the ` key swaps between them for the rest of a visit. Sketches draw in the ink of whichever is showing.
+The surface everything sits on, ruled with faint lines every 8px and a heavier warm line every 24px, and, behind an open sheet, a bold line every 120px crossing at the Stage's centre; whatever shows where no Sketch is drawing. Those are its sizes as written: the site draws everything at 120%, so on screen they are 9.6, 28.8 and 144px. It is white with near-black ink, or the dark Paper (dark grey with white ink) when the visitor's system is set to a dark appearance; the ` key swaps between them for the rest of a visit. Sketches draw in the ink of whichever is showing.
 _Avoid_: page background, theme, grid
 
 **Chrome**:

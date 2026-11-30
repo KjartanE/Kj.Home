@@ -10,6 +10,9 @@ import { cn } from "@/lib/utils";
 /**
  * A titled group of Controls, one empty lane below the previous group. The group and each of its rows are
  * scroll-snap points, so the scrolling Controls always come to rest in their lanes.
+ *
+ * The title is lettered like the title block's labels, in soft small capitals standing on the same rule, so it reads
+ * as the name of the group and not as one more soft label among the rows (`generation`, `zoom`).
  */
 export function ControlGroup({
   title,
@@ -22,7 +25,7 @@ export function ControlGroup({
 }) {
   return (
     <section className={cn("snap-start pt-6 *:snap-start", className)}>
-      {title && <h2 className="text-ink-soft">{title}</h2>}
+      {title && <h2 className="py-1 text-label text-ink-soft uppercase">{title}</h2>}
       {children}
     </section>
   );

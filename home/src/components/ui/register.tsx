@@ -52,7 +52,7 @@ interface RegisterCellProps {
  */
 export function RegisterCell({ number, name, open = false, href, onClick, className }: RegisterCellProps) {
   const look = cn(
-    "block h-full w-full border-r border-b border-ink pl-[3px] text-left leading-[22px] tabular-nums",
+    "block h-full w-full border-r border-b border-ink pl-[calc(0.25rem-1px)] text-left leading-[calc(1.5rem-2px)] tabular-nums",
     open ? "bg-ink font-bold text-paper" : href || onClick ? "cursor-pointer text-ink" : "text-ink-soft",
     className
   );

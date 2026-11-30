@@ -1,13 +1,14 @@
 import { observeSize } from "@/lib/observe-size";
 import type { Paper } from "@/lib/paper";
-import { heavyRuleNear } from "@/lib/ruling";
+import { heavyRuleNear, remPixels } from "@/lib/ruling";
 import { Life, type Pattern, unpackKey } from "./engine";
 
 export { heavyRuleNear };
 
 /**
- * The cell sizes the board zooms between, in CSS pixels: the Paper's light squares (8px) and heavy squares (24px),
- * and halves of a light square down to a pixel. Each puts every cell edge on a rule, or every rule on a cell edge.
+ * The cell sizes the board zooms between, in the site's pixels (a 16th of a rem, as the CSS is written): the Paper's
+ * light squares (8px) and heavy squares (24px), and halves of a light square down to a pixel. Each puts every cell
+ * edge on a rule, or every rule on a cell edge. On screen they are drawn a fifth larger, as the Paper is.
  */
 export const CELL_SIZES: readonly number[] = [1, 2, 4, 8, 24];
 export const DEFAULT_CELL_SIZE = 8;
@@ -100,6 +101,10 @@ export function createBoard(options: BoardOptions): Board | null {
     y: Math.round(options.view.y),
     size: nearestCellSize(options.view.cellSize)
   };
+  /** CSS pixels to each of the site's: the Paper is drawn at the rem's scale, 1.2 at 120%. */
+  const scale = remPixels() / 16;
+  /** A cell's side, in CSS pixels. */
+  const cellPixels = () => cam.size * scale;
   let speed = options.speed;
   let grid = options.grid;
   let paper = options.paper;
@@ -135,15 +140,15 @@ export function createBoard(options: BoardOptions): Board | null {
   };
 
   /** The canvas pixel of a cell's left (or top) edge: a rule of the Paper's. */
-  const left = (x: number) => pin.x + (x - cam.x) * cam.size;
-  const top = (y: number) => pin.y + (y - cam.y) * cam.size;
+  const left = (x: number) => pin.x + (x - cam.x) * cellPixels();
+  const top = (y: number) => pin.y + (y - cam.y) * cellPixels();
 
   const draw = () => {
     dirty = false;
     findPin();
     const W = cssW;
     const H = cssH;
-    const size = cam.size;
+    const size = cellPixels();
 
     // Clear, so the Paper's ruling shows, or the plain Paper. In device pixels, so no stale column survives rounding.
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -161,7 +166,7 @@ export function createBoard(options: BoardOptions): Board | null {
     const yMax = cam.y + Math.ceil((H - pin.y) / size) + 1;
 
     // On the grid, a cell of a light square or more is inked inside its rules, which stay showing between cells.
-    const inset = grid && size >= 8 ? 1 : 0;
+    const inset = grid && cam.size >= 8 ? 1 : 0;
     const side = size - inset;
 
     // Live cells
@@ -186,14 +191,15 @@ export function createBoard(options: BoardOptions): Board | null {
     // The board's origin, the top-left corner of cell (0, 0): a small cross on the rules there, when in view.
     const ox = left(0);
     const oy = top(0);
-    if (ox >= -ORIGIN_ARM && ox <= W + ORIGIN_ARM && oy >= -ORIGIN_ARM && oy <= H + ORIGIN_ARM) {
+    const arm = ORIGIN_ARM * scale;
+    if (ox >= -arm && ox <= W + arm && oy >= -arm && oy <= H + arm) {
       ctx.strokeStyle = paper.ink;
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(ox - ORIGIN_ARM, oy + 0.5);
-      ctx.lineTo(ox + ORIGIN_ARM + 1, oy + 0.5);
-      ctx.moveTo(ox + 0.5, oy - ORIGIN_ARM);
-      ctx.lineTo(ox + 0.5, oy + ORIGIN_ARM + 1);
+      ctx.moveTo(ox - arm, oy + 0.5);
+      ctx.lineTo(ox + arm + 1, oy + 0.5);
+      ctx.moveTo(ox + 0.5, oy - arm);
+      ctx.lineTo(ox + 0.5, oy + arm + 1);
       ctx.stroke();
     }
   };
@@ -218,10 +224,11 @@ export function createBoard(options: BoardOptions): Board | null {
   const randomize = () => {
     // Every cell in view: from the one under the canvas's left (top) edge to the one under its right (bottom).
     findPin();
-    let left = cam.x + Math.floor(-pin.x / cam.size);
-    let right = cam.x + Math.ceil((cssW - pin.x) / cam.size);
-    let top = cam.y + Math.floor(-pin.y / cam.size);
-    let bottom = cam.y + Math.ceil((cssH - pin.y) / cam.size);
+    const size = cellPixels();
+    let left = cam.x + Math.floor(-pin.x / size);
+    let right = cam.x + Math.ceil((cssW - pin.x) / size);
+    let top = cam.y + Math.floor(-pin.y / size);
+    let bottom = cam.y + Math.ceil((cssH - pin.y) / size);
     const cells = (right - left) * (bottom - top);
     if (cells > RANDOM_BUDGET) {
       // Zoomed far out: a patch in the middle, the view's shape, as big as the budget allows.
@@ -297,8 +304,8 @@ export function createBoard(options: BoardOptions): Board | null {
   };
 
   const cellAt = (sx: number, sy: number): Cell => ({
-    x: cam.x + Math.floor((sx - pin.x) / cam.size),
-    y: cam.y + Math.floor((sy - pin.y) / cam.size)
+    x: cam.x + Math.floor((sx - pin.x) / cellPixels()),
+    y: cam.y + Math.floor((sy - pin.y) / cellPixels())
   });
 
   const startPan = (px: number, py: number) => {
@@ -353,8 +360,8 @@ export function createBoard(options: BoardOptions): Board | null {
 
     if (dragMode === "pan" && panFrom) {
       // A whole cell at a time, so the board stays on the Paper's squares.
-      const x = panFrom.x - Math.round((point.x - panFrom.px) / cam.size);
-      const y = panFrom.y - Math.round((point.y - panFrom.py) / cam.size);
+      const x = panFrom.x - Math.round((point.x - panFrom.px) / cellPixels());
+      const y = panFrom.y - Math.round((point.y - panFrom.py) / cellPixels());
       if (x !== cam.x || y !== cam.y) {
         cam.x = x;
         cam.y = y;
@@ -407,11 +414,11 @@ export function createBoard(options: BoardOptions): Board | null {
     const index = CELL_SIZES.indexOf(cam.size) + direction;
     const size = CELL_SIZES[Math.min(CELL_SIZES.length - 1, Math.max(0, index))];
     if (size === cam.size) return;
-    const boardX = cam.x + (px - pin.x) / cam.size;
-    const boardY = cam.y + (py - pin.y) / cam.size;
+    const boardX = cam.x + (px - pin.x) / cellPixels();
+    const boardY = cam.y + (py - pin.y) / cellPixels();
     cam.size = size;
-    cam.x = Math.round(boardX - (px - pin.x) / size);
-    cam.y = Math.round(boardY - (py - pin.y) / size);
+    cam.x = Math.round(boardX - (px - pin.x) / cellPixels());
+    cam.y = Math.round(boardY - (py - pin.y) / cellPixels());
     // A pan under way carries on from here.
     if (panFrom) panFrom = { x: cam.x, y: cam.y, px: lastX, py: lastY };
     dirty = true;

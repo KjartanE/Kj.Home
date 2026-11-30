@@ -7,7 +7,7 @@ import { useStatusLine } from "@/hooks/useStatusLine";
 import { downloadBlob } from "@/lib/download";
 import { bufferSize, observeBox } from "@/lib/observe-size";
 import type { Paper } from "@/lib/paper";
-import { heavyRuleNear } from "@/lib/ruling";
+import { heavyRule, heavyRuleNear } from "@/lib/ruling";
 import { Controls } from "./Controls";
 import {
   analyse,
@@ -328,7 +328,8 @@ export default function DelaunaySketch() {
   /** Where the drawing sits on the Stage: fitted inside a margin, its middle on the centre crossing where it fits. */
   const placement = useMemo(() => {
     if (!frame || !drawing) return null;
-    const margin = Math.min(48, Math.min(frame.width, frame.height) * 0.1);
+    // Two heavy squares of Paper around it, less on a small Stage.
+    const margin = Math.min(2 * heavyRule(), Math.min(frame.width, frame.height) * 0.1);
     const scale = Math.min((frame.width - margin * 2) / drawing.width, (frame.height - margin * 2) / drawing.height);
     const width = drawing.width * scale;
     const height = drawing.height * scale;
