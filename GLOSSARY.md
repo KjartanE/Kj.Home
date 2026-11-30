@@ -94,7 +94,7 @@ The inputs that change the open Sketch's or live Day's settings, or pick among a
 _Avoid_: panel, settings menu, HUD
 
 **Status line**:
-The Title block's status cell, where the open sheet says what's happening: loading or an error when it has something to say, otherwise running, paused, or why it's paused. A Sketch or live Day where nothing moves on its own, such as Mandelbrot, reads still and has no pause; so do a cover sheet and a Day shown by its Pictures.
+The Title block's status cell, where the open sheet says what's happening: loading or an error when it has something to say, otherwise running, paused, or why it's paused. A Sketch or live Day where nothing moves on its own, such as Mandelbrot, reads still and has no pause; so do a cover sheet and a Day shown by its Pictures. A Sketch that draws sound reads waiting until a source is chosen.
 _Avoid_: toast, notification, alert
 
 **Saved state**:

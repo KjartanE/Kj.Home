@@ -35,7 +35,8 @@ export default function ButterchurnSketch() {
     event.preventDefault();
   });
 
-  const status = canRender ? input.status : NO_WEBGL2;
+  // Until a source is chosen nothing is drawn, so the Status line says `waiting` rather than `running`.
+  const status = canRender ? (input.status ?? (input.phase === "idle" ? "waiting" : null)) : NO_WEBGL2;
 
   return (
     <div className="relative h-full w-full">

@@ -15,6 +15,8 @@ const DEFAULTS = {
 export default function WaveformSketch() {
   const [settings, setSettings] = useSavedState("waveform", DEFAULTS, 1);
   const { audio, input } = useAudioInput();
+  // Until a source is chosen nothing is drawn, so the Status line says `waiting` rather than `running`.
+  const status = input.status ?? (input.phase === "idle" ? "waiting" : null);
 
   return (
     <div className="relative h-full w-full">
@@ -37,7 +39,7 @@ export default function WaveformSketch() {
         </SketchControls>
       )}
 
-      {input.status && <SketchStatus>{input.status}</SketchStatus>}
+      {status && <SketchStatus>{status}</SketchStatus>}
     </div>
   );
 }

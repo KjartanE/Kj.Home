@@ -24,14 +24,13 @@ export class ThreeCleanup {
       obj.remove(obj.children[0]);
     }
 
-    // Dispose geometry
-    if ((obj as any).geometry) {
-      ThreeCleanup.disposeGeometry((obj as any).geometry);
+    // Dispose geometry and material(s), where the object has them (meshes, lines, points)
+    const { geometry, material } = obj as Partial<Pick<THREE.Mesh, "geometry" | "material">>;
+    if (geometry) {
+      ThreeCleanup.disposeGeometry(geometry);
     }
-
-    // Dispose material(s)
-    if ((obj as any).material) {
-      ThreeCleanup.disposeMaterial((obj as any).material);
+    if (material) {
+      ThreeCleanup.disposeMaterial(material);
     }
   }
 
