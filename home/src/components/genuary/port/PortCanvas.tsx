@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, type RefObject } from "react";
+import { useContext, useEffect, useRef, type RefObject } from "react";
 import {
   NO_WEBGL,
   SketchStatus,
@@ -11,6 +11,7 @@ import {
 } from "@/components/shell/contract";
 import { bufferSize, observeBox } from "@/lib/observe-size";
 import { advance, DEFAULT_FPS, momentAt, type ClockSettings, type Moment } from "./clock";
+import { ExporterSlot } from "./exporter";
 
 /*
  * The port runtime: runs a Day's January sketch on its plate the way canvas-sketch ran it in January, within the
@@ -77,12 +78,14 @@ const MAX_STEP = 0.25;
  * Runs `sketch` on the canvas: `kind` 2d hands it a 2D context scaled to January's units; webgl hands it only the
  * canvas, for a port that makes its own renderer (as a Three.js one does) and sizes it in `resize`. `sketch` and
  * `settings` should keep their identity between renders: a new sketch is set up afresh, at the moment the clock is at.
+ * In development it offers the Day's export Controls an `Exporter`.
  */
 function useRunner<P extends PortProps<unknown>>(
   sketch: PortSketch<P>,
   settings: PortSettings,
   kind: "2d" | "webgl",
   params: unknown,
+  background: string,
   fail: (message: string) => void
 ): RefObject<HTMLCanvasElement | null> {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -93,6 +96,11 @@ function useRunner<P extends PortProps<unknown>>(
     // Paused (or still), the moment showing is drawn again with them; playing, the next frame takes them up.
     redrawRef.current();
   }, [params]);
+  const backgroundRef = useRef(background);
+  useEffect(() => {
+    backgroundRef.current = background;
+  }, [background]);
+  const offer = useContext(ExporterSlot);
   const pausedRef = usePausedRef();
   const paused = useSketchPaused();
   const { setPaused } = usePlayback();
@@ -113,6 +121,9 @@ function useRunner<P extends PortProps<unknown>>(
     let raf = 0;
     let last: number | null = null;
     let disposed = false;
+    // Held for an export: drawn at full size, one moment at a time, and nothing else draws. The plate's size waits.
+    let held = false;
+    let plate: Size | null = null;
 
     const props = (sized: Size): P =>
       ({
@@ -151,7 +162,7 @@ function useRunner<P extends PortProps<unknown>>(
 
     const frame = (now: number) => {
       raf = 0;
-      if (disposed || pausedRef.current) {
+      if (disposed || held || pausedRef.current) {
         last = null;
         return;
       }
@@ -176,7 +187,7 @@ function useRunner<P extends PortProps<unknown>>(
     };
 
     const wake = () => {
-      if (disposed || !settings.animate || pausedRef.current || raf) return;
+      if (disposed || held || !settings.animate || pausedRef.current || raf) return;
       if (settings.loop === false && moment.time >= duration) {
         moment = momentAt(0, settings);
         timeRef.current = 0;
@@ -186,26 +197,34 @@ function useRunner<P extends PortProps<unknown>>(
     };
     wakeRef.current = wake;
     redrawRef.current = () => {
-      if (!settings.animate || pausedRef.current) draw();
+      // Held, the next moment drawn takes them up.
+      if (!held && (!settings.animate || pausedRef.current)) draw();
+    };
+
+    /** Sizes the canvas: a 2D port's buffer is sized here; a WebGL port's renderer sizes its own in `resize`. */
+    const sizeTo = (sized: Size) => {
+      if (context && (canvas.width !== sized.canvasWidth || canvas.height !== sized.canvasHeight)) {
+        canvas.width = sized.canvasWidth;
+        canvas.height = sized.canvasHeight;
+      }
+      size = sized;
     };
 
     const stopObserving = observeBox(canvas, (box) => {
       const { width: canvasWidth, height: canvasHeight } = bufferSize(box);
-      // A 2D port's buffer is sized here; a WebGL port's renderer sizes its own in `resize`.
-      if (context && (canvas.width !== canvasWidth || canvas.height !== canvasHeight)) {
-        canvas.width = canvasWidth;
-        canvas.height = canvasHeight;
-      }
-      size = {
+      const sized: Size = {
         canvasWidth,
         canvasHeight,
         viewportWidth: box.width,
         viewportHeight: box.height,
         pixelRatio: canvasWidth / Math.max(1, box.width)
       };
+      plate = sized;
+      if (held) return;
+      sizeTo(sized);
       if (!instance) {
         try {
-          const made = sketch(props(size));
+          const made = sketch(props(sized));
           instance = typeof made === "function" ? { render: made } : made;
         } catch {
           // A WebGL port whose renderer can't start: say so in the Rail rather than break the page.
@@ -214,10 +233,61 @@ function useRunner<P extends PortProps<unknown>>(
           return;
         }
       }
-      instance.resize?.(props(size));
+      instance.resize?.(props(sized));
       draw();
       wake();
     });
+
+    // In development, the Day's export Controls can hold it and draw it at full size: January's canvas, one canvas
+    // pixel to a unit, as canvas-sketch sized a sketch it exported. Nothing of this is in a build.
+    if (process.env.NODE_ENV === "development" && offer) {
+      const full: Size = {
+        canvasWidth: width,
+        canvasHeight: height,
+        viewportWidth: width,
+        viewportHeight: height,
+        pixelRatio: 1
+      };
+      offer({
+        dimensions: settings.dimensions,
+        fps,
+        duration,
+        loop: settings.loop !== false,
+        animate: settings.animate ?? false,
+        background: () => backgroundRef.current,
+        canvas,
+        now: () => moment,
+        hold: () => {
+          if (disposed || !instance) return false;
+          if (held) return true;
+          held = true;
+          cancelAnimationFrame(raf);
+          raf = 0;
+          last = null;
+          sizeTo(full);
+          instance.resize?.(props(full));
+          return true;
+        },
+        draw: (next) => {
+          if (disposed || !held) return;
+          moment = next;
+          timeRef.current = next.time;
+          draw();
+        },
+        release: () => {
+          if (disposed || !held) return;
+          held = false;
+          // The moment last drawn, drawn again at the plate's size as a redraw: the clock doesn't move.
+          moment = { ...moment, deltaTime: 0 };
+          if (plate) {
+            sizeTo(plate);
+            instance?.resize?.(props(plate));
+          }
+          draw();
+          wake();
+        }
+      });
+    }
 
     return () => {
       disposed = true;
@@ -225,9 +295,10 @@ function useRunner<P extends PortProps<unknown>>(
       wakeRef.current = () => {};
       redrawRef.current = () => {};
       stopObserving();
+      if (process.env.NODE_ENV === "development") offer?.(null);
       if (instance && size) instance.unload?.(props(size));
     };
-  }, [sketch, settings, kind, pausedRef, setPaused, fail]);
+  }, [sketch, settings, kind, pausedRef, setPaused, fail, offer]);
 
   useEffect(() => {
     wakeRef.current();
@@ -256,7 +327,7 @@ export function PortCanvas<Params = undefined>({
   label
 }: PortCanvasProps<Port2DProps<Params>, Params>) {
   const [failure, fail] = useSketchFailure();
-  const canvasRef = useRunner(sketch, settings, "2d", params, fail);
+  const canvasRef = useRunner(sketch, settings, "2d", params, background, fail);
   return (
     <>
       <canvas
@@ -280,7 +351,7 @@ export function PortGL<Params = undefined>({
   label
 }: PortCanvasProps<PortProps<Params>, Params>) {
   const [failure, fail] = useSketchFailure();
-  const canvasRef = useRunner(sketch, settings, "webgl", params, fail);
+  const canvasRef = useRunner(sketch, settings, "webgl", params, background, fail);
   return (
     <>
       <canvas

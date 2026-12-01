@@ -161,11 +161,13 @@ describe("stepping through a year", () => {
     expect(stepThroughYear(sheetAt("spirograph") as Sheet, 1)).toBeNull();
   });
 
-  test("a year still in progress steps over the days it doesn't have", () => {
+  test("a year still in progress steps over the days it doesn't have, and stops at the last done", () => {
     const [first, , third] = GENUARY[0].days;
     const year: GenuaryYear = { year: 2027, description: "", tech: [], days: [first, third] };
+    expect(stepThroughYear({ kind: "cover", year }, 1)).toBe("genuary/2027/01");
     expect(stepThroughYear({ kind: "day", year, day: first }, 1)).toBe("genuary/2027/03");
     expect(stepThroughYear({ kind: "day", year, day: third }, -1)).toBe("genuary/2027/01");
+    expect(stepThroughYear({ kind: "day", year, day: third }, 1)).toBeNull();
   });
 });
 
@@ -191,12 +193,17 @@ describe("the Genuary registry", () => {
       expect(existsSync(join(import.meta.dir, "../components/genuary", port, "Sketch.tsx"))).toBe(true);
   });
 
+  // A Day lands with at least its still: `save png` in its Rail, then `bun run pictures <year>`.
   test("every Day has its pictures, and every picture is in public/", () => {
-    for (const year of GENUARY)
-      for (const day of year.days) {
-        expect(day.pictures.length).toBeGreaterThan(0);
-        for (const picture of day.pictures)
-          expect(existsSync(join(import.meta.dir, "../../public", picture.src))).toBe(true);
-      }
+    const wrong = GENUARY.flatMap((year) =>
+      year.days.flatMap((day) => {
+        const tab = dayTab(year.year, day.day);
+        if (day.pictures.length === 0) return [`${tab} has no pictures`];
+        return day.pictures
+          .filter((picture) => !existsSync(join(import.meta.dir, "../../public", picture.src)))
+          .map((picture) => `${tab}'s ${picture.src} is missing`);
+      })
+    );
+    expect(wrong).toEqual([]);
   });
 });

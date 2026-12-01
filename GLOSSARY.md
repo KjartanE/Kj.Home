@@ -15,15 +15,19 @@ A group of sheets numbered on their own: the Sketches, and each Genuary year. Th
 _Avoid_: collection, category, folder, section
 
 **Day**:
-One Genuary piece, made for that day's prompt (genuary.art) and numbered by its day of January. Its title is the prompt. It is shown on the Stage by its Pictures until it has a Port; then it runs live on its Plate in its January look, its Pictures a step away in its Controls.
+One Genuary piece, made for that day's prompt (genuary.art) and numbered by its day of January. Its title is the prompt. It is shown on the Stage by its Pictures until it has a Port; then it runs live on its Plate in its own look, its Pictures a step away in its Controls.
 _Avoid_: entry, post, daily, piece
 
 **Pictures**:
 The images kept from a Day, shown one at a time on a Plate centred on the Stage, its still first: the one its cover sheet shows. A Day that runs live keeps them a step away, after its Port. Only images: no videos are kept.
 _Avoid_: media, gallery, assets
 
+**Export**:
+What a live Day's `save png · record` make, under the dev server only: the moment showing as a PNG, or an MP4 recorded from the Day's start a frame at a time, at its full size, into `exports/` on the machine. A Day's Pictures are made from what is kept of them.
+_Avoid_: download, capture, render
+
 **Port**:
-A Day's January code rewritten to run on the site under the Sketch contract, drawing the Day in its January look on its Plate. A Day with a Port runs live: it opens on it, its Pictures a step away in its Controls.
+A Day's code running on the site under the Sketch contract, drawing the Day in its own look on its Plate: 2026's rewritten from January's code, and from 2027 written in the site. A Day with a Port runs live: it opens on it, its Pictures a step away in its Controls.
 _Avoid_: live piece, remake, rewrite
 
 **Cover sheet**:

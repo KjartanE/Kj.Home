@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { advance, momentAt } from "./clock";
+import { advance, frameMoment, framesToRecord, momentAt } from "./clock";
 
 describe("a port's clock, as canvas-sketch kept it", () => {
   test("with a duration, the playhead is the share of the loop, and frames count across the loop's frames", () => {
@@ -24,5 +24,26 @@ describe("a port's clock, as canvas-sketch kept it", () => {
     expect(moment.time).toBe(10);
     expect(moment.playhead).toBe(1);
     expect(finished).toBe(true);
+  });
+});
+
+describe("a recording, as canvas-sketch's export made one", () => {
+  test("takes a loop's frames, all of a sketch that doesn't loop, or runs until it's stopped", () => {
+    expect(framesToRecord({ duration: 30, fps: 30 })).toBe(900);
+    expect(framesToRecord({ duration: 10, fps: 60, loop: false })).toBe(600);
+    expect(framesToRecord({ duration: 2.5 })).toBe(60);
+    expect(framesToRecord({ fps: 60 })).toBe(Infinity);
+  });
+
+  test("steps from the start a frame at a time, each frame its own number", () => {
+    expect(frameMoment(0, { duration: 30, fps: 30 })).toEqual({ time: 0, playhead: 0, frame: 0, deltaTime: 0 });
+    expect(frameMoment(450, { duration: 30, fps: 30 })).toEqual({
+      time: 15,
+      playhead: 0.5,
+      frame: 450,
+      deltaTime: 1 / 30
+    });
+    expect(frameMoment(899, { duration: 30, fps: 30 }).playhead).toBeLessThan(1);
+    expect(frameMoment(120, { fps: 60 })).toEqual({ time: 2, playhead: 0, frame: 120, deltaTime: 1 / 60 });
   });
 });

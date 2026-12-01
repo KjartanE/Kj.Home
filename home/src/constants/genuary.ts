@@ -24,16 +24,17 @@ export interface Day {
   tech: readonly string[];
   /** What it is shown by, first to last; the first is its still, on the cover sheet. Empty while there are none. */
   pictures: readonly Picture[];
-  /** How it runs once it is ported from its January code: live on its plate, its pictures a step away. */
+  /** How it runs once it has a port: live on its plate, its pictures a step away. */
   live?: Live;
 }
 
 /**
- * A Day ported from its January code to run live on the Stage, under the Sketch contract. Its port is
- * `components/genuary/<year>/<dd>/Sketch.tsx`, drawing its January look on a plate centred on the Stage.
+ * A Day running live on the Stage, under the Sketch contract, from its port: `components/genuary/<year>/<dd>/Sketch.tsx`,
+ * drawing it in its own look on a plate centred on the Stage. 2026's were ported from January's code; from 2027 a Day is
+ * written in the site, started by `bun run day`.
  */
 export interface Live {
-  /** The canvas it was drawn on in January (canvas-sketch's `dimensions`): its plate keeps this shape. */
+  /** The canvas it is drawn on (canvas-sketch's `dimensions`): its plate keeps this shape, and its exports this size. */
   dimensions: readonly [number, number];
   /** Nothing in it moves on its own: the Rail offers no pause, and its Status line reads `still`. */
   still?: boolean;
@@ -54,7 +55,7 @@ export const DAYS_IN_JANUARY = 31;
 
 /**
  * Each year's pictures by day: what was kept from January, as AVIF images 600px on their long side, in
- * `public/genuary/<year>/<dd>-<n>.avif`. Written by the local pictures script (`.scratch/sketch-sets/pictures.ts`).
+ * `public/genuary/<year>/<dd>-<n>.avif`, listed in `genuary-<year>.json`. Both written by `scripts/pictures.ts`.
  */
 const PICTURES: Record<number, readonly { day: number; pictures: readonly Picture[] }[]> = { 2026: PICTURES_2026 };
 

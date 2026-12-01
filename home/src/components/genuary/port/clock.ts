@@ -56,3 +56,26 @@ export function advance(
   }
   return { moment: momentAt(next, settings, deltaTime), finished };
 }
+
+/**
+ * How many frames a recording of the sketch takes, as canvas-sketch's export counted them: its whole duration at its
+ * frame rate (one loop, or all of a sketch that doesn't loop), or without a duration, as many as are recorded before
+ * it is stopped.
+ */
+export function framesToRecord(settings: ClockSettings): number {
+  const duration = settings.duration;
+  if (duration === undefined || !Number.isFinite(duration)) return Infinity;
+  return Math.floor((settings.fps ?? DEFAULT_FPS) * duration);
+}
+
+/**
+ * The moment of a recording's frame `frame`, as canvas-sketch's export stepped it: from the start, frame by frame at
+ * the sketch's frame rate, whatever the time it takes to draw. Every frame after the first moves the clock on a frame.
+ */
+export function frameMoment(frame: number, settings: ClockSettings): Moment {
+  const fps = settings.fps ?? DEFAULT_FPS;
+  const time = frame / fps;
+  const duration = settings.duration;
+  const playhead = duration !== undefined && Number.isFinite(duration) ? time / duration : 0;
+  return { time, playhead, frame, deltaTime: frame === 0 ? 0 : 1 / fps };
+}

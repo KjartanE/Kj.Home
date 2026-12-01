@@ -27,6 +27,7 @@ import {
 import { useSheetBox } from "@/hooks/useSheetBox";
 import { cn } from "@/lib/utils";
 import { livePlateBox, picturePlateBox, type PlateBox } from "./layout";
+import { ExporterSlot, type Exporter } from "./port/exporter";
 
 /**
  * Each live Day's port, by its address, loaded on demand and only in the browser, as `SketchHost` loads a Sketch. A
@@ -156,6 +157,15 @@ const PORTS: Partial<Record<DayTab, ComponentType>> = {
 };
 
 /**
+ * A live Day's export Controls (`save png · record`), only under `next dev`: in a build this is null, and nothing of them
+ * is bundled.
+ */
+const ExportControls =
+  process.env.NODE_ENV === "development"
+    ? dynamic(() => import("@/components/genuary/port/ExportControls"), { ssr: false })
+    : null;
+
+/**
  * Puts a Day on the Stage, fresh on every reset, as `SketchHost` does a Sketch: reset forgets a live Day's settings and
  * goes back to its first Plate.
  */
@@ -181,6 +191,8 @@ function DayOnStage({ sheet }: { sheet: DaySheet }) {
   const [element, setElement] = useState<HTMLDivElement | null>(null);
   const box = useSheetBox(element);
   const [portControls, setPortControls] = useState<HTMLDivElement | null>(null);
+  // What the port offers its export Controls, in development.
+  const [exporter, setExporter] = useState<Exporter | null>(null);
   const { still, paused, setPaused } = usePlayback();
   // A picture doesn't move, whatever the Day does live.
   const showingPicture = showing?.kind === "picture";
@@ -236,7 +248,9 @@ function DayOnStage({ sheet }: { sheet: DaySheet }) {
       {livePlate && Port && (
         <Plate box={livePlate} hidden={showingPicture}>
           <ControlsSlot element={portControls}>
-            <Port />
+            <ExporterSlot.Provider value={ExportControls ? setExporter : null}>
+              <Port />
+            </ExporterSlot.Provider>
           </ControlsSlot>
         </Plate>
       )}
@@ -255,6 +269,9 @@ function DayOnStage({ sheet }: { sheet: DaySheet }) {
       <SketchControls>
         {/* The port's own Controls, while it shows. */}
         <div ref={setPortControls} className={showingPicture ? "hidden" : "contents"} />
+        {ExportControls && exporter && !showingPicture && (
+          <ExportControls exporter={exporter} tab={dayTab(year.year, day.day)} />
+        )}
         <PicturesControls plates={plates} at={at} onShow={show} />
         <ControlGroup>
           <Hint>{still ? "keys: ← prev · → next" : "keys: space play · ← prev · → next"}</Hint>
