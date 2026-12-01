@@ -11,12 +11,21 @@ import {
 } from "@/components/shell/contract";
 import { Action, Actions } from "@/components/ui/action";
 import { ControlGroup, Hint, Readout } from "@/components/ui/controls";
+import { SelectField } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { useSavedState } from "@/hooks/useSavedState";
 import { useStatusLine } from "@/hooks/useStatusLine";
 import { downloadBlob } from "@/lib/download";
 import { formatZoom } from "./coordinates";
-import { createExplorer, type Explorer, type OrbitStats, type PassStats, type Point } from "./explorer";
+import {
+  createExplorer,
+  LOOKS,
+  type Explorer,
+  type Look,
+  type OrbitStats,
+  type PassStats,
+  type Point
+} from "./explorer";
 import { HoldAction } from "./HoldAction";
 import { HOME } from "./MandelbrotNavigation";
 import { SavedViews } from "./SavedViews";
@@ -24,10 +33,15 @@ import { viewFromPng } from "./views";
 
 /**
  * Saved state: the view exactly as the explorer holds it (the centre as decimal strings, exact at
- * any depth, and the zoom as log2), so a deep zoom comes back to the same spot, plus the debug
- * palette. Version 2: version 1 kept the centre as double-double pairs, good only to about 1e28.
+ * any depth, and the zoom as log2), so a deep zoom comes back to the same spot, plus the look
+ * and the debug palette. Version 2: version 1 kept the centre as double-double pairs, good only
+ * to about 1e28.
  */
-const DEFAULTS: { centerX: string; centerY: string; zoomLog2: number; debug: boolean } = { ...HOME, debug: false };
+const DEFAULTS: { centerX: string; centerY: string; zoomLog2: number; look: Look; debug: boolean } = {
+  ...HOME,
+  look: "ink",
+  debug: false
+};
 const SAVED_STATE_VERSION = 2;
 
 /** A step of the view; `fast` (Shift held) makes zoom steps 8× instead of 1.2×. */
@@ -135,8 +149,14 @@ export default function MandelbrotSketch() {
     explorerRef.current?.setDebug(debug);
   }, [debug]);
 
+  // A saved look this Sketch doesn't know (an older or hand-edited save) opens in ink.
+  const look = LOOKS.includes(saved.look) ? saved.look : DEFAULTS.look;
   useEffect(() => {
-    explorerRef.current?.setPaper(paper.paper);
+    explorerRef.current?.setLook(look);
+  }, [look]);
+
+  useEffect(() => {
+    explorerRef.current?.setPaper(paper.paper, paper.ink);
   }, [paper]);
 
   const run = (step: Step, fast = false) => {
@@ -144,6 +164,7 @@ export default function MandelbrotSketch() {
     if (explorer) step(explorer, fast);
   };
   const setDebug = (on: boolean) => setSaved((state) => ({ ...state, debug: on }));
+  const setLook = (next: Look) => setSaved((state) => ({ ...state, look: next }));
   const resetView = () => run((explorer) => explorer.resetView());
 
   const savePng = () => {
@@ -248,6 +269,9 @@ export default function MandelbrotSketch() {
                 )}
               </ControlGroup>
             )}
+            <ControlGroup>
+              <SelectField label="look" wide value={look} options={LOOKS} onChange={setLook} />
+            </ControlGroup>
             <SavedViews explorer={explorerRef} say={say} />
             <ControlGroup>
               <Switch checked={debug} onCheckedChange={setDebug}>

@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { DayHost } from "@/components/genuary/DayHost";
 import { GENUARY } from "@/constants/genuary";
 import { dayTab, sheetAt } from "@/constants/sheets";
+import { sheetPreview } from "@/lib/previews";
 
 interface DayPageProps {
   params: Promise<{ year: string; day: string }>;
@@ -34,8 +35,8 @@ export async function generateMetadata({ params }: DayPageProps): Promise<Metada
     title,
     description,
     alternates: { canonical: url },
-    openGraph: { title, description, url },
-    twitter: { title, description }
+    openGraph: { title, description, url, images: [sheetPreview(sheet)] },
+    twitter: { card: "summary_large_image", title, description, images: [sheetPreview(sheet)] }
   };
 }
 

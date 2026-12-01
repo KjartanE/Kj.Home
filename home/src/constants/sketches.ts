@@ -8,8 +8,6 @@ export interface Sketch {
   /** The page description for search results and link previews. */
   longDescription: string;
   tech: readonly string[];
-  /** Still used as the link-preview image. */
-  image?: string;
   /** Nothing in it moves on its own, only when the visitor moves it: the Rail offers no pause and its status reads `still`. */
   still?: boolean;
 }
@@ -22,8 +20,7 @@ export const SKETCHES = [
     description: "Aperiodic tiling grown by an L-system pen",
     longDescription:
       "An L-system pen grows a Penrose tiling one generation at a time, each finer than the last and drawn over it: an aperiodic pattern that never repeats, however far it extends. Drag across it to make the rhombs under your hand finer or coarser, hatch the thick ones, and save the sheet as SVG to print or plot. Or set it to the infinite plane, and pan and zoom across a tiling that never ends.",
-    tech: ["Three.js", "WebGL", "TypeScript"],
-    image: "/projects/penrose-preview.png"
+    tech: ["Three.js", "WebGL", "TypeScript"]
   },
   {
     slug: "mandelbrot",
@@ -32,7 +29,6 @@ export const SKETCHES = [
     longDescription:
       "Zoom up to 1e1000× into the Mandelbrot set. The GPU draws every pixel by perturbation from one reference orbit, worked out exactly in a background worker. Save views to come back to, or a PNG that takes you back to its view when dropped on the Stage.",
     tech: ["Three.js", "GLSL", "WebGL", "TypeScript"],
-    image: "/projects/mandelbrot-preview.png",
     still: true
   },
   {
@@ -41,8 +37,7 @@ export const SKETCHES = [
     description: "Chaotic double pendulum simulation",
     longDescription:
       "Interactive double pendulum exhibiting chaotic behaviour. Drag the bob into place, let go, and watch its trails trace complex paths.",
-    tech: ["Three.js", "Physics", "TypeScript"],
-    image: "/projects/pendulum-preview.png"
+    tech: ["Three.js", "Physics", "TypeScript"]
   },
   {
     slug: "chladni",
@@ -50,8 +45,7 @@ export const SKETCHES = [
     description: "Chladni plate vibration pattern visualizer",
     longDescription:
       "Visualizes the nodal patterns formed on vibrating plates. Adjust frequency mode numbers to reveal different standing wave geometries.",
-    tech: ["Three.js", "WebGL", "GLSL", "TypeScript"],
-    image: "/projects/chladni-preview.png"
+    tech: ["Three.js", "WebGL", "GLSL", "TypeScript"]
   },
   {
     slug: "spirograph",
@@ -59,8 +53,7 @@ export const SKETCHES = [
     description: "Curves traced by up to four spinning arms",
     longDescription:
       "Up to four arms, each spinning at its own speed on the end of the last, trace spirograph curves. Set each arm's radius, speed and phase exactly, step through variations, let the pattern drift, keep the best in a catalogue, and export G-code for a pen plotter.",
-    tech: ["Canvas 2D", "React", "TypeScript"],
-    image: "/projects/spiro-preview.png"
+    tech: ["Canvas 2D", "React", "TypeScript"]
   },
   {
     slug: "life",
@@ -68,8 +61,7 @@ export const SKETCHES = [
     description: "Conway's Game of Life simulation",
     longDescription:
       "Conway's cellular automaton on a near-infinite sparse grid. Pan, zoom, stamp classic patterns, and watch emergent structures form.",
-    tech: ["Canvas 2D", "TypeScript"],
-    image: "/projects/life-preview.png"
+    tech: ["Canvas 2D", "TypeScript"]
   },
   {
     slug: "solar",
@@ -77,8 +69,7 @@ export const SKETCHES = [
     description: "Interactive 3D solar system model",
     longDescription:
       "A real-time 3D model of the solar system drawn in ink, with real orbital mechanics and distances compressed to fit. Orbit it, look down on it in plan, and click any body to follow it.",
-    tech: ["Three.js", "React", "TypeScript"],
-    image: "/projects/solar-preview.png"
+    tech: ["Three.js", "React", "TypeScript"]
   },
   {
     slug: "cube",
@@ -87,7 +78,6 @@ export const SKETCHES = [
     longDescription:
       "An interactive 3D dot-matrix cube drawn in ink, its dots smaller and fainter with distance. Rotate and zoom around it.",
     tech: ["Three.js", "React", "TypeScript"],
-    image: "/projects/cube-preview.png",
     still: true
   },
   {
@@ -104,8 +94,7 @@ export const SKETCHES = [
     description: "Real-time audio waveform visualizer",
     longDescription:
       "Captures microphone or tab audio and renders the waveform in real time using the Web Audio API and Three.js.",
-    tech: ["Three.js", "Web Audio API", "TypeScript"],
-    image: "/projects/waveform-preview.png"
+    tech: ["Three.js", "Web Audio API", "TypeScript"]
   },
   {
     slug: "butterchurn",
@@ -113,8 +102,7 @@ export const SKETCHES = [
     description: "Milkdrop-style music visualizer",
     longDescription:
       "A WebGL port of the legendary Milkdrop visualizer. Reacts to microphone or tab audio with GPU-rendered presets.",
-    tech: ["WebGL", "Web Audio API", "TypeScript"],
-    image: "/projects/butterchurn-preview.png"
+    tech: ["WebGL", "Web Audio API", "TypeScript"]
   },
   {
     slug: "lsystem",

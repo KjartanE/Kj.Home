@@ -81,6 +81,10 @@ export interface ExplorerEvents {
   onCoordinates?: (coordinates: Coordinates) => void;
 }
 
+/** How the outside of the set is drawn: tints of the ink on the Paper, or in colour (the old site's green). */
+export type Look = "ink" | "colour";
+export const LOOKS: readonly Look[] = ["ink", "colour"];
+
 /** A running Mandelbrot explorer, drawn into a container it fills. */
 export interface Explorer {
   /** A zoom step about the centre: 1.2×, or 8× when `fast`. */
@@ -100,8 +104,13 @@ export interface Explorer {
   saveImage: () => Promise<SavedImage>;
   /** Swaps the palette for the per-branch diagnostic colours. */
   setDebug: (on: boolean) => void;
-  /** Draws the set's inside in the Paper's colour (any CSS colour), redrawing if that changes it. */
-  setPaper: (paper: string) => void;
+  /** Draws the outside in ink or in colour, redrawing if that changes it. */
+  setLook: (look: Look) => void;
+  /**
+   * Draws on the Paper's colours (any CSS colours): the set's inside in its paper, the ink look in tints of its ink.
+   * Redraws if that changes them.
+   */
+  setPaper: (paper: string, ink: string) => void;
   /** Cancels every frame and timer, removes listeners and releases the WebGL context. */
   dispose: () => void;
 }
@@ -189,8 +198,11 @@ export function createExplorer(container: HTMLElement, view: View, events: Explo
     uMiniShape: { value: 0 },
     uMiniInv: { value: new THREE.Vector2() },
     uMiniExp: { value: 0 },
-    // White until `setPaper` says otherwise.
-    uPaper: { value: new THREE.Vector3(1, 1, 1) }
+    // The light Paper's white and ink until `setPaper` says otherwise.
+    uPaper: { value: new THREE.Vector3(1, 1, 1) },
+    uInk: { value: new THREE.Vector3(0.078, 0.078, 0.078) },
+    // Ink until `setLook` says otherwise.
+    uLook: { value: 0 }
   };
 
   // The quad fills the camera's view whatever the target's shape; only the `uAspect` uniform follows the size.
@@ -618,14 +630,25 @@ export function createExplorer(container: HTMLElement, view: View, events: Explo
       material.needsUpdate = true;
       redraw();
     },
-    setPaper: (paper) => {
+    setLook: (look) => {
+      const next = LOOKS.indexOf(look);
+      if (next === uniforms.uLook.value) return;
+      uniforms.uLook.value = next;
+      redraw();
+    },
+    setPaper: (paper, ink) => {
       // As sRGB channels: the shaders write them straight into the image.
-      const channels = { r: 0, g: 0, b: 0 };
-      new THREE.Color(paper).getRGB(channels, THREE.SRGBColorSpace);
-      const next = new THREE.Vector3(channels.r, channels.g, channels.b);
-      if (next.equals(uniforms.uPaper.value)) return;
-      uniforms.uPaper.value.copy(next);
-      fractal.setPaper(next);
+      const srgb = (colour: string) => {
+        const channels = { r: 0, g: 0, b: 0 };
+        new THREE.Color(colour).getRGB(channels, THREE.SRGBColorSpace);
+        return new THREE.Vector3(channels.r, channels.g, channels.b);
+      };
+      const nextPaper = srgb(paper);
+      const nextInk = srgb(ink);
+      if (nextPaper.equals(uniforms.uPaper.value) && nextInk.equals(uniforms.uInk.value)) return;
+      uniforms.uPaper.value.copy(nextPaper);
+      uniforms.uInk.value.copy(nextInk);
+      fractal.setPaper(nextPaper);
       redraw();
     },
     dispose: () => {

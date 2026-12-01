@@ -63,6 +63,8 @@ export const fragmentShader = /* glsl */ `
   uniform vec2 uMiniInv;      // 1/size: c′ = (d · uMiniInv)·2^(E + uMiniExp)
   uniform int uMiniExp;
   uniform vec3 uPaper;        // the Paper, as sRGB: points inside the set are drawn in it
+  uniform vec3 uInk;          // the Paper's ink, as sRGB: the ink look's tints run from the Paper toward it
+  uniform int uLook;          // how the outside is drawn: 0 ink, 1 colour
 
   // Exactly 2^k, built from bits: 0 below 2^-126, clamped at 2^127.
   float pow2i(int k) {
@@ -322,7 +324,16 @@ export const fragmentShader = /* glsl */ `
       return;
     }
     float smoothed = float(n) + 1.0 - log(log(zf2) * 0.5) / log(2.0);
-    // The green palette, banded every 6 smoothed iterations.
+    if (uLook == 0) {
+      // Ink: tints of the ink on the Paper, banded every 6 smoothed iterations. Far from the set it is nearly the
+      // Paper; the ink swells in and out every 63 iterations or so, so deep views keep their bands.
+      float tint = mix(0.04, 0.62, 0.5 - 0.5 * cos(smoothed * 0.1));
+      if (mod(smoothed, 12.0) < 6.0) tint *= 0.55;
+      fragColor = vec4(mix(uPaper, uInk, tint), 1.0);
+      return;
+    }
+    // Colour: the old site's green, banded every 6 smoothed iterations, its hue creeping on with depth through teal
+    // and blue toward magenta.
     float saturation = 0.85;
     float value = 0.5 + sin(smoothed * 0.05) * 0.2;
     if (mod(smoothed, 12.0) < 6.0) {

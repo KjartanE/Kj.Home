@@ -1,8 +1,15 @@
+import { fileURLToPath } from "node:url";
+import { includeIgnoreFile } from "@eslint/compat";
 import { defineConfig, globalIgnores } from "eslint/config";
 import nextVitals from "eslint-config-next/core-web-vitals";
 import nextTypescript from "eslint-config-next/typescript";
 
+// What git ignores, here and at the repo root, lint skips too (as the format check does).
+const gitignore = (path) => includeIgnoreFile(fileURLToPath(new URL(path, import.meta.url)));
+
 const eslintConfig = defineConfig([
+  gitignore("../.gitignore"),
+  gitignore(".gitignore"),
   globalIgnores([".next/**"]),
   ...nextVitals,
   ...nextTypescript,

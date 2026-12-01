@@ -1,16 +1,22 @@
 import * as THREE from "three";
 import type { PortProps, PortSettings, PortSketch } from "@/components/genuary/port/PortCanvas";
+import { SIMPLEX_3D } from "./noise";
 
 /*
- * Genuary 2026, day 31, "GLSL day": Cosmic Ripples, a fragment shader by Patricio Gonzalez Vivo (The Book of
- * Shaders), with Kjartan's quick-access parameters. Two layers of simplex noise in polar coordinates, read along the
- * log of the radius, ripple out from a dark centre inside a soft circle, their edge pulsing. Ported from the January
- * sketch as written, its shader verbatim, on three.js rather than canvas-sketch-util's shader.
+ * Genuary 2026, day 31, "GLSL day": contours, after Patricio Gonzalez Vivo's Cosmic Ripples. A field that rises with
+ * the log of the distance from the centre slides outward over time, bent round the circle by simplex noise, and its
+ * contour lines are drawn white: each line a brightness of its own, finer lines between them, dark at the centre and
+ * fading out in a soft circle. Kjartan's own shader, written for the site in place of January's, which ran Cosmic
+ * Ripples itself; his eight parameters carry over under the names they are saved by.
  */
 
 export const SETTINGS: PortSettings = { dimensions: [2048, 2048], animate: true };
 
-/** Kjartan's quick-access parameters, with the ranges his notes give them. */
+/**
+ * Kjartan's quick-access parameters: speed, zoom, the bends round the circle (angular), where the finer lines sit
+ * between the main ones (layer 2: 1 on them, 2 halfway), line width (edge) and how much it breathes (pulse), where the
+ * circle fades out and how far the dark centre reaches.
+ */
 export interface Params {
   timeScale: number;
   zoom: number;
@@ -34,9 +40,7 @@ export const JANUARY: Params = {
 };
 
 const VERTEX = /* glsl */ `
-  varying vec2 vUv;
   void main() {
-    vUv = uv;
     gl_Position = vec4(position, 1.0);
   }
 `;
@@ -44,9 +48,7 @@ const VERTEX = /* glsl */ `
 const FRAGMENT = /* glsl */ `
   precision highp float;
 
-  #define PI 3.1415926535897932384626433832795
-
-  uniform vec2 u_resolution;
+  uniform vec2 u_resolution; // the pixels drawn, so a line's width and its smoothing follow the canvas
   uniform float u_time;
   uniform float u_timeScale;
   uniform float u_zoom;
@@ -56,78 +58,62 @@ const FRAGMENT = /* glsl */ `
   uniform float u_thresholdWobble;
   uniform float u_circleRadius;
   uniform float u_centerFalloff;
-  varying vec2 vUv;
 
-  vec3 mod289(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
-  vec2 mod289(vec2 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
-  vec3 permute(vec3 x) { return mod289(((x*34.0)+1.0)*x); }
+  ${SIMPLEX_3D}
 
-  float snoise(vec2 v) {
-    const vec4 C = vec4(0.211324865405187, 0.366025403784439, -0.577350269189626, 0.024390243902439);
-    vec2 i  = floor(v + dot(v, C.yy));
-    vec2 x0 = v - i + dot(i, C.xx);
-    vec2 i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
-    vec4 x12 = x0.xyxy + C.xxzz;
-    x12.xy -= i1;
-    i = mod289(i);
-    vec3 p = permute(permute(i.y + vec3(0.0, i1.y, 1.0)) + i.x + vec3(0.0, i1.x, 1.0));
-    vec3 m = max(0.5 - vec3(dot(x0,x0), dot(x12.xy,x12.xy), dot(x12.zw,x12.zw)), 0.0);
-    m = m*m;
-    m = m*m;
-    vec3 x = 2.0 * fract(p * C.www) - 1.0;
-    vec3 h = abs(x) - 0.5;
-    vec3 ox = floor(x + 0.5);
-    vec3 a0 = x - ox;
-    m *= 1.79284291400159 - 0.85373472095314 * (a0*a0 + h*h);
-    vec3 g;
-    g.x  = a0.x  * x0.x  + h.x  * x0.y;
-    g.yz = a0.yz * x12.xz + h.yz * x12.yw;
-    return 130.0 * dot(m, g);
-  }
-
-  float circle(vec2 st, float radius) {
-    vec2 pos = vec2(0.5) - st;
-    return smoothstep(1.0 - radius, 1.0 - radius + radius * 0.2, 1.0 - dot(pos, pos) * PI);
+  // The field at q, one whole step per contour: it rises with the log of the radius and slides outward over time,
+  // bent by noise read on a circle round the centre, so there is no seam behind it.
+  float field(vec2 q, float t) {
+    float r = max(length(q), 1e-4);
+    vec2 around = q / r * (0.4 + 1.2 * u_angularScale);
+    float bend = 0.3 * snoise(vec3(around, t * 0.5)) + 0.025 * snoise(vec3(around * 2.3 + 11.0, t * 0.8));
+    return 3.2 * log(r) - 2.4 * t + bend;
   }
 
   void main() {
-    vec2 st = vUv;
-    st = (st - 0.5) * u_zoom + 0.5;
-    if (u_resolution.y > u_resolution.x) {
-      st.y *= u_resolution.y / u_resolution.x;
-      st.y -= (u_resolution.y * 0.5 - u_resolution.x * 0.5) / u_resolution.x;
-    } else {
-      st.x *= u_resolution.x / u_resolution.y;
-      st.x -= (u_resolution.x * 0.5 - u_resolution.y * 0.5) / u_resolution.y;
-    }
-    vec3 color = vec3(0.0);
-
+    float side = min(u_resolution.x, u_resolution.y);
+    float unit = 2.0 * u_zoom / side; // one pixel, where the square's half-width is 1
+    vec2 p = (gl_FragCoord.xy - 0.5 * u_resolution) * unit;
+    float r = length(p);
     float t = u_time * u_timeScale;
-    vec2 pol = vec2(0.0);
-    pol.x = atan(st.x - 0.5, st.y - 0.5) / PI;
-    pol.y = dot(st - 0.5, st - 0.5) * 2.0;
 
-    float pct = 0.0;
-    pct += snoise(vec2(log(pol.y), abs(pol.x) + t));
-    pol.x *= u_angularScale;
-    pct += snoise(vec2(log(pol.y) * (u_layer2Phase + cos(t * 0.5)), abs(pol.x) - t));
+    float h = field(p, t);
+    // How much the field changes over a pixel, to turn a distance in steps into one in pixels.
+    float slope = length(vec2(field(p + vec2(unit, 0.0), t), field(p + vec2(0.0, unit), t)) - h) + 1e-6;
 
-    color += smoothstep(0.0, u_threshold + abs(cos(t * u_thresholdWobble)), pct) * circle(st, u_circleRadius) * smoothstep(0.0, u_centerFalloff, pol.y);
-    gl_FragColor = vec4(color, 1.0);
+    // The contours: one per whole step, each with a brightness of its own that varies along it.
+    float index = floor(h + 0.5);
+    float away = abs(h - index) / slope;
+    float width = side * (0.0007 + 0.006 * u_threshold) * (1.0 + 0.5 * u_thresholdWobble * sin(t * 2.7));
+    float line = 1.0 - smoothstep(width - 0.75, width + 0.75, away);
+    float glow = 0.2 * exp(-away / (6.0 * width));
+    float shade = 0.55 + 0.45 * snoise(vec3(p / max(r, 1e-4) * 1.4, index * 0.61));
+
+    // Layer 2: finer, fainter lines between them.
+    float h2 = h * u_layer2Phase;
+    float away2 = abs(h2 - floor(h2 + 0.5)) / (slope * u_layer2Phase);
+    float fine = 0.3 * (1.0 - smoothstep(0.45 * width - 0.75, 0.45 * width + 0.75, away2));
+
+    // Dark at the centre, fading out in a soft circle.
+    float disc = 1.0 - smoothstep(u_circleRadius - 0.3, u_circleRadius + 0.12, r);
+    float hole = smoothstep(0.6 * u_centerFalloff, 3.2 * u_centerFalloff, r);
+
+    float light = ((line + glow) * shade + fine) * disc * hole;
+    gl_FragColor = vec4(vec3(clamp(light, 0.0, 1.0)), 1.0);
   }
 `;
 
-/** January's shader on a quad over the whole canvas, its uniforms the time and the parameters as they stand. */
+/** The shader on a quad over the whole canvas, its uniforms the time and the parameters as they stand. */
 export function sketch(): PortSketch<PortProps<Params | undefined>> {
   return ({ canvas, width, height }) => {
     const renderer = new THREE.WebGLRenderer({ canvas });
     renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
     const camera = new THREE.Camera();
     const scene = new THREE.Scene();
+    const resolution = new THREE.Vector2(width, height);
     const uniforms: Record<string, { value: unknown }> = {
       u_time: { value: 0 },
-      // canvas-sketch handed the shader January's dimensions.
-      u_resolution: { value: new THREE.Vector2(width, height) },
+      u_resolution: { value: resolution },
       ...Object.fromEntries(Object.entries(JANUARY).map(([key, value]) => [`u_${key}`, { value }]))
     };
     const material = new THREE.ShaderMaterial({ uniforms, vertexShader: VERTEX, fragmentShader: FRAGMENT });
@@ -137,6 +123,7 @@ export function sketch(): PortSketch<PortProps<Params | undefined>> {
       resize({ pixelRatio, viewportWidth, viewportHeight }) {
         renderer.setPixelRatio(pixelRatio);
         renderer.setSize(viewportWidth, viewportHeight, false);
+        renderer.getDrawingBufferSize(resolution);
       },
       render({ time, params }) {
         uniforms.u_time.value = time;

@@ -82,7 +82,7 @@ A sheet's place in its Set, printed on its Tab and in its Title block: 01 up for
 _Avoid_: index, id
 
 **Title block**:
-The ruled box at the top of the Rail's details where the open sheet's Caption is printed, with its Sheet number, its Status line and who drew it.
+The ruled box at the top of the Rail's details where the open sheet's Caption is printed, with its Sheet number, its Status line and who drew it. On a phone it folds to one row (title, Sheet number, Status line) so the Controls follow straight after it, and the rest of it closes the Rail's details, after the Controls.
 _Avoid_: info panel, header, card
 
 **Caption**:

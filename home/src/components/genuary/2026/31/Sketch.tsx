@@ -36,8 +36,8 @@ function drawable(saved: Params): Params {
 }
 
 /**
- * Genuary 2026, day 31, "GLSL day", live: Patricio Gonzalez Vivo's Cosmic Ripples, with Kjartan's parameters, which a
- * visitor can change.
+ * Genuary 2026, day 31, "GLSL day", live: contours, Kjartan's own shader after Patricio Gonzalez Vivo's Cosmic
+ * Ripples, with his parameters, which a visitor can change.
  */
 export default function Day31() {
   const [saved, setSaved] = useSavedState(dayTab(2026, 31), JANUARY, 1);
@@ -50,7 +50,7 @@ export default function Day31() {
         settings={SETTINGS}
         params={params}
         background="#000000"
-        label="Cosmic Ripples, after Patricio Gonzalez Vivo: white noise ripples spreading out from a dark centre in a soft circle"
+        label="Contours, after Patricio Gonzalez Vivo's Cosmic Ripples: thin white lines, bent by noise, spreading out from a dark centre in a soft circle"
       />
       <SketchControls>
         <ControlGroup>

@@ -26,6 +26,10 @@ function useCanFullscreen(): boolean {
  * Day: a Day is titled by its prompt, with the prompt's longer line under it. The whole panel scrolls, so the title
  * block never squeezes the Controls out, and each sheet opens at the top of it.
  *
+ * On narrow screens the title block folds to one row (title, sheet and status), so the Controls come straight after
+ * the actions; the rest of it (the line under the title, the tech and who drew it) closes the panel, after the
+ * Controls.
+ *
  * On wide screens everything here is lettered onto the Paper's ruling, one 24px lane per line between two
  * heavy rules: the title block's lines are drawn on heavy rules and sections are one empty lane apart. Too short
  * for it all, the panel scrolls in lanes, as About does: each row of the title block, the actions and each row of
@@ -72,8 +76,9 @@ export function RailDetails() {
         // One empty lane below the line under the Tabs (the line's own pixel included), so the title block
         // starts on a heavy rule.
         <div className="shrink-0 px-3 pt-[calc(1.5rem-1px)] wide:w-[18rem] wide:px-6">
-          {/* 1px wider and taller than its lanes, so its right and bottom sides land on heavy rules too. */}
-          <div className="-mb-px grid w-[calc(100%+1px)] grid-cols-[minmax(0,1fr)_4.5rem] border-r border-b border-ink">
+          {/* 1px wider and taller than its lanes, so its right and bottom sides land on heavy rules too. Narrow, it is
+              one row: the cells that close the panel instead are left out here. */}
+          <div className="-mb-px grid w-[calc(100%+1px)] grid-cols-[minmax(0,1fr)_4.5rem_5.25rem] border-r border-b border-ink wide:grid-cols-[minmax(0,1fr)_4.5rem]">
             <Cell label="title">
               <h1 className="font-bold">{caption.title}</h1>
             </Cell>
@@ -88,11 +93,11 @@ export function RailDetails() {
               </p>
             </Cell>
             {caption.line && (
-              <Cell label={caption.line.label} className="col-span-2">
+              <Cell label={caption.line.label} className="col-span-2 hidden wide:block">
                 <p>{caption.line.text}</p>
               </Cell>
             )}
-            <Cell label="tech" className="col-span-2">
+            <Cell label="tech" className="col-span-2 hidden wide:block">
               <p>{caption.tech.join(" · ")}</p>
             </Cell>
             <Cell label="status">
@@ -108,7 +113,7 @@ export function RailDetails() {
                       : "running"}
               </p>
             </Cell>
-            <Cell label="drawn">
+            <Cell label="drawn" className="hidden wide:block">
               <p>kj</p>
             </Cell>
           </div>
@@ -121,6 +126,24 @@ export function RailDetails() {
         </div>
       )}
       <div ref={setControls} className="shrink-0 px-3 pb-6 *:snap-start wide:w-[18rem] wide:px-6" />
+      {sheet && caption && (
+        // Narrow: the rest of the title block, one empty lane after the Controls.
+        <div className="shrink-0 px-3 pt-[calc(1.5rem-1px)] pb-6 wide:hidden">
+          <div className="-mb-px grid w-[calc(100%+1px)] grid-cols-[minmax(0,1fr)_4.5rem] border-r border-b border-ink">
+            {caption.line && (
+              <Cell label={caption.line.label} className="col-span-2">
+                <p>{caption.line.text}</p>
+              </Cell>
+            )}
+            <Cell label="tech">
+              <p>{caption.tech.join(" · ")}</p>
+            </Cell>
+            <Cell label="drawn">
+              <p>kj</p>
+            </Cell>
+          </div>
+        </div>
+      )}
     </aside>
   );
 }

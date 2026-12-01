@@ -1,7 +1,9 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { SketchHost } from "@/components/shell/SketchHost";
+import { sheetAt } from "@/constants/sheets";
 import { SKETCHES, getSketch } from "@/constants/sketches";
+import { sheetPreview } from "@/lib/previews";
 
 interface SketchPageProps {
   params: Promise<{ slug: string }>;
@@ -16,7 +18,9 @@ export function generateStaticParams() {
 
 export async function generateMetadata({ params }: SketchPageProps): Promise<Metadata> {
   const sketch = getSketch((await params).slug);
-  if (!sketch) return {};
+  const sheet = sketch && sheetAt(sketch.slug);
+  if (!sketch || !sheet) return {};
+  const images = [sheetPreview(sheet)];
   return {
     title: sketch.title,
     description: sketch.longDescription,
@@ -25,12 +29,13 @@ export async function generateMetadata({ params }: SketchPageProps): Promise<Met
       title: sketch.title,
       description: sketch.longDescription,
       url: `/${sketch.slug}`,
-      images: sketch.image ? [sketch.image] : undefined
+      images
     },
     twitter: {
+      card: "summary_large_image",
       title: sketch.title,
       description: sketch.longDescription,
-      images: sketch.image ? [sketch.image] : undefined
+      images
     }
   };
 }

@@ -189,7 +189,7 @@ export const GENUARY: readonly GenuaryYear[] = [
       }),
       ported(day(2026, 29, "Genetic evolution and mutation", CANVAS), { dimensions: [1024, 1024] }),
       ported(day(2026, 30, "Its not a bug, its a feature", CANVAS), { dimensions: [2048, 2048], still: true }),
-      ported(day(2026, 31, "GLSL day", ["canvas-sketch", "WebGL", "GLSL"], "Create an artwork using only shaders."), {
+      ported(day(2026, 31, "GLSL day", ["WebGL", "GLSL"], "Create an artwork using only shaders."), {
         dimensions: [2048, 2048]
       })
     ]

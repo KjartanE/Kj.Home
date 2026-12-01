@@ -1,0 +1,306 @@
+<!doctype html>
+<!--
+  One page's link-preview picture, 1200 × 630, drawn from what scripts/previews.ts puts in window.PREVIEW:
+    sheet  the page's drawing in a sheet frame with its zone marks, a one-row title block in the frame's corner
+    block  the title block alone, drawn large on the ruled Paper (pages with no drawing of their own)
+  The light Paper's colours and ruling, as globals.css draws them; lines are 2px, as the picture is seen small.
+-->
+<meta charset="utf-8" />
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;700&display=block" rel="stylesheet" />
+<style>
+  :root {
+    --paper: #ffffff;
+    --ink: #141414;
+    --ink-soft: #5c5c5c;
+    --rule: #efefef;
+    --rule-major: #f3d8c9;
+    --rule-bold: #ebbfa6;
+    --r: 30px;
+    --hair: 2px;
+    --ox: 0px;
+    --oy: 0px;
+  }
+  * {
+    box-sizing: border-box;
+    margin: 0;
+  }
+  html,
+  body {
+    width: 1200px;
+    height: 630px;
+    overflow: hidden;
+  }
+  body {
+    position: relative;
+    font-family: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+    color: var(--ink);
+    -webkit-font-smoothing: antialiased;
+  }
+  .paper,
+  .tb {
+    background-color: var(--paper);
+    background-image:
+      linear-gradient(to right, var(--rule-major) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--rule-major) 1px, transparent 1px),
+      linear-gradient(to right, var(--rule) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--rule) 1px, transparent 1px);
+    background-size:
+      calc(var(--r) * 1.5) calc(var(--r) * 1.5),
+      calc(var(--r) * 1.5) calc(var(--r) * 1.5),
+      calc(var(--r) * 0.5) calc(var(--r) * 0.5),
+      calc(var(--r) * 0.5) calc(var(--r) * 0.5);
+    background-position: var(--ox) var(--oy);
+    background-attachment: fixed;
+  }
+  .paper {
+    position: absolute;
+    inset: 0;
+  }
+  /* The title block as the Rail draws it: cells ruled along their top and left, the block along its right and bottom,
+     each cell's small-capital label in its first lane and its value a lane under. */
+  .tb {
+    position: absolute;
+    display: grid;
+    border-right: var(--hair) solid var(--ink);
+    border-bottom: var(--hair) solid var(--ink);
+  }
+  .cell {
+    position: relative;
+    min-width: 0;
+    border-top: var(--hair) solid var(--ink);
+    border-left: var(--hair) solid var(--ink);
+    padding: calc(var(--r) * 1.5 - var(--hair)) calc(var(--r) * 0.5) 0 calc(var(--r) * 0.5 - var(--hair));
+    font-size: calc(var(--r) * 0.8333333);
+    line-height: calc(var(--r) * 1.5);
+    white-space: nowrap;
+  }
+  .cell > div {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .cell.wrap {
+    white-space: normal;
+  }
+  .cell .label {
+    position: absolute;
+    top: calc(var(--r) * 0.25);
+    left: calc(var(--r) * 0.5 - var(--hair));
+    font-size: calc(var(--r) * 0.6666667);
+    line-height: var(--r);
+    letter-spacing: calc(var(--r) * 0.1);
+    text-transform: uppercase;
+    color: var(--ink-soft);
+  }
+  .title {
+    font-weight: 700;
+  }
+  .num {
+    font-variant-numeric: tabular-nums;
+  }
+  .span2 {
+    grid-column: span 2;
+  }
+  /* The Stage's frame: its line over everything inside it, the bold rules crossing behind the drawing. */
+  .frame {
+    position: absolute;
+    background-image:
+      linear-gradient(to right, var(--rule-bold) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--rule-bold) 1px, transparent 1px);
+    background-size: calc(var(--r) * 7.5) calc(var(--r) * 7.5);
+    background-attachment: fixed;
+  }
+  .frame-line {
+    position: absolute;
+    border: var(--hair) solid var(--ink);
+  }
+  /* A Stage photographed on white: multiplied, so the ruling shows wherever the drawing leaves the Paper bare. */
+  .stage {
+    position: absolute;
+    display: block;
+    object-fit: contain;
+    mix-blend-mode: multiply;
+  }
+  .plate {
+    position: absolute;
+    border: var(--hair) solid var(--ink);
+    background: var(--paper);
+  }
+  .plate img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+  svg.zones {
+    position: absolute;
+    inset: 0;
+    overflow: visible;
+  }
+  svg.zones text {
+    font-size: calc(var(--r) * 0.6666667);
+    fill: var(--ink-soft);
+  }
+</style>
+<body>
+  <div class="paper"></div>
+  <script>
+    const page = window.PREVIEW;
+    const W = 1200;
+    const H = 630;
+    const root = document.documentElement.style;
+
+    function el(tag, className, parent, text) {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text !== undefined) node.textContent = text;
+      (parent ?? document.body).append(node);
+      return node;
+    }
+    function cell(parent, label, value, { span = 1, wrap = false, valueClass = "" } = {}) {
+      const c = el("div", `cell${span === 2 ? " span2" : ""}${wrap ? " wrap" : ""}`, parent);
+      el("span", "label", c, label);
+      el("div", valueClass, c, value);
+      return c;
+    }
+    function place(node, box) {
+      Object.assign(node.style, {
+        left: `${box.left}px`,
+        top: `${box.top}px`,
+        width: `${box.width}px`,
+        height: `${box.height}px`
+      });
+    }
+
+    if (page.kind === "block") {
+      // The title block alone, drawn large: a 40px rem, so a heavy square and a lane are both 60px.
+      const r = 40;
+      const heavy = 1.5 * r;
+      root.setProperty("--r", `${r}px`);
+      const tb = el("div", "tb");
+      tb.style.gridTemplateColumns = `minmax(0, 1fr) ${4.5 * r}px`;
+      const width = 16 * heavy;
+      tb.style.width = `${width}px`;
+      cell(tb, "title", page.title, { span: page.sheet ? 1 : 2, valueClass: "title" });
+      if (page.sheet) cell(tb, "sheet", page.sheet, { valueClass: "num" });
+      if (page.line) cell(tb, page.line.label, page.line.text, { span: 2, wrap: true });
+      if (page.tech) cell(tb, "tech", page.tech.join(" · "), { span: 2 });
+      if (page.set) cell(tb, "set", page.set);
+      cell(tb, "drawn", "kj", { span: page.set ? 1 : 2 });
+      // Centred, with the ruling moved so the block's top-left corner sits on a heavy crossing.
+      const height = tb.getBoundingClientRect().height;
+      const left = Math.round((W - width) / 2);
+      const top = Math.round((H - height) / 2);
+      tb.style.left = `${left}px`;
+      tb.style.top = `${top}px`;
+      root.setProperty("--ox", `${left % heavy}px`);
+      root.setProperty("--oy", `${top % heavy}px`);
+    } else {
+      // The sheet: a 30px rem, so a light square is 15px, a heavy one 45px and a bold one 225px. The frame is
+      // 24 × 12 heavy squares, with a heavy square of margin round it for the zone marks; the drawing has the frame
+      // above the title block's row, 1080 × 450, the size scripts/previews.ts photographs a Stage at.
+      const r = 30;
+      const heavy = 1.5 * r;
+      const bold = 7.5 * r;
+      const hair = 2;
+      root.setProperty("--r", `${r}px`);
+      const frame = { left: 60, top: 45, width: 24 * heavy, height: 12 * heavy };
+      root.setProperty("--ox", `${frame.left % heavy}px`);
+      root.setProperty("--oy", `${frame.top % heavy}px`);
+      const f = el("div", "frame");
+      place(f, frame);
+
+      // The title block, one row, in the frame's bottom-right corner, sharing its right and bottom sides.
+      const tb = el("div", "tb");
+      tb.style.borderRight = tb.style.borderBottom = "0";
+      const fits = Math.ceil((page.title.length * 0.5 * r + r) / heavy) * heavy;
+      const titleWidth = Math.min(Math.max(6 * heavy, fits), frame.width - 10 * heavy);
+      tb.style.gridTemplateColumns = `${titleWidth}px ${3 * heavy}px ${3 * heavy}px`;
+      cell(tb, "title", page.title, { valueClass: "title" });
+      cell(tb, "sheet", page.sheet, { valueClass: "num" });
+      cell(tb, "drawn", "kj");
+      const tbBox = { width: titleWidth + 6 * heavy, height: 2 * heavy };
+      place(tb, {
+        left: frame.left + frame.width - tbBox.width,
+        top: frame.top + frame.height - tbBox.height,
+        ...tbBox
+      });
+
+      // The drawing, centred on the area's middle, where the bold rules cross.
+      const area = { left: frame.left, top: frame.top, width: frame.width, height: frame.height - tbBox.height };
+      const cx = area.left + area.width / 2;
+      const cy = area.top + area.height / 2;
+      f.style.backgroundPosition = `${cx % bold}px ${cy % bold}px`;
+      const d = page.drawing;
+      if (d.kind === "stage") {
+        const img = el("img", "stage");
+        img.src = d.src;
+        place(img, area);
+      } else {
+        // A Day's still on its Plate, as large as eight heavy squares tall allows, in the still's own shape.
+        const scale = Math.min((area.width - 2 * heavy) / d.width, (8 * heavy) / d.height);
+        const box = { width: Math.round(d.width * scale), height: Math.round(d.height * scale) };
+        const plate = el("div", "plate");
+        place(plate, { left: Math.round(cx - box.width / 2), top: Math.round(cy - box.height / 2), ...box });
+        el("img", "", plate).src = d.src;
+      }
+      place(el("div", "frame-line"), frame);
+
+      // Zone marks: 8 columns along the top and bottom, 6 rows down the sides, a heavier centring mark mid-side.
+      const NS = "http://www.w3.org/2000/svg";
+      const svg = document.createElementNS(NS, "svg");
+      svg.setAttribute("class", "zones");
+      svg.setAttribute("width", W);
+      svg.setAttribute("height", H);
+      document.body.append(svg);
+      const attrs = (node, values) => Object.entries(values).forEach(([k, v]) => node.setAttribute(k, v));
+      const line = (x1, y1, x2, y2, width) => {
+        const l = document.createElementNS(NS, "line");
+        attrs(l, { x1, y1, x2, y2, stroke: "#141414", "stroke-width": width, "shape-rendering": "crispEdges" });
+        svg.append(l);
+      };
+      const text = (x, y, value) => {
+        const t = document.createElementNS(NS, "text");
+        attrs(t, { x, y, "text-anchor": "middle", "dominant-baseline": "central" });
+        t.textContent = value;
+        svg.append(t);
+      };
+      const L = frame.left;
+      const T = frame.top;
+      const R = frame.left + frame.width;
+      const B = frame.top + frame.height;
+      ["1", "2", "3", "4", "5", "6", "7", "8"].forEach((c, i) => {
+        const x = L + ((i + 0.5) / 8) * frame.width;
+        text(x, T - heavy / 2, c);
+        text(x, B + heavy / 2, c);
+        if (i > 0) {
+          const xt = L + (i / 8) * frame.width;
+          line(xt, T, xt, T - heavy * 0.25, hair);
+          line(xt, B, xt, B + heavy * 0.25, hair);
+        }
+      });
+      ["A", "B", "C", "D", "E", "F"].forEach((c, i) => {
+        const y = T + ((i + 0.5) / 6) * frame.height;
+        text(L - heavy / 2, y, c);
+        text(R + heavy / 2, y, c);
+        if (i > 0) {
+          const yt = T + (i / 6) * frame.height;
+          line(L, yt, L - heavy * 0.25, yt, hair);
+          line(R, yt, R + heavy * 0.25, yt, hair);
+        }
+      });
+      const mx = L + frame.width / 2;
+      const my = T + frame.height / 2;
+      line(mx, T, mx, T - heavy * 0.4, hair * 2);
+      line(mx, B, mx, B + heavy * 0.4, hair * 2);
+      line(L, my, L - heavy * 0.4, my, hair * 2);
+      line(R, my, R + heavy * 0.4, my, hair * 2);
+    }
+
+    // Ready once the lettering and the drawing are in.
+    Promise.all([
+      document.fonts.load('700 25px "IBM Plex Mono"'),
+      document.fonts.load('400 25px "IBM Plex Mono"'),
+      ...[...document.images].map((img) => img.decode().catch(() => {}))
+    ]).then(() => (document.body.dataset.ready = document.fonts.check('700 25px "IBM Plex Mono"') ? "1" : "no-font"));
+  </script>
+</body>

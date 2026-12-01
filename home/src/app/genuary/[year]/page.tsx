@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { CoverSheet } from "@/components/genuary/CoverSheet";
 import { GENUARY } from "@/constants/genuary";
 import { sheetAt } from "@/constants/sheets";
+import { sheetPreview } from "@/lib/previews";
 
 interface CoverPageProps {
   params: Promise<{ year: string }>;
@@ -30,8 +31,8 @@ export async function generateMetadata({ params }: CoverPageProps): Promise<Meta
     title,
     description,
     alternates: { canonical: url },
-    openGraph: { title, description, url },
-    twitter: { title, description }
+    openGraph: { title, description, url, images: [sheetPreview(cover)] },
+    twitter: { card: "summary_large_image", title, description, images: [sheetPreview(cover)] }
   };
 }
 

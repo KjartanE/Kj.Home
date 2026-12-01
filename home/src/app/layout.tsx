@@ -3,6 +3,7 @@ import { IBM_Plex_Mono } from "next/font/google";
 import { Analytics } from "@vercel/analytics/react";
 import { Shell } from "@/components/shell/Shell";
 import { DARK_PAPER, DARK_QUERY, LIGHT_PAPER } from "@/lib/paper";
+import { previewImage } from "@/lib/previews";
 import "./globals.css";
 
 const plexMono = IBM_Plex_Mono({
@@ -11,6 +12,9 @@ const plexMono = IBM_Plex_Mono({
   display: "swap",
   weight: ["400", "700"]
 });
+
+/** The site's own link preview, for `/` and any page without one: its title block, drawn large. */
+const HOME_PREVIEW = previewImage("", "kj.home: Sketches and Genuary Days, each a sheet of one drawing set");
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://www.forritun.dev"),
@@ -29,12 +33,14 @@ export const metadata: Metadata = {
     url: "https://www.forritun.dev",
     siteName: "kj.home",
     type: "website",
-    locale: "en_US"
+    locale: "en_US",
+    images: [HOME_PREVIEW]
   },
   twitter: {
     card: "summary_large_image",
     title: "kj.home",
-    description: "Creative coding portfolio of Kjartan Einarsson — interactive visualizations and experiments."
+    description: "Creative coding portfolio of Kjartan Einarsson — interactive visualizations and experiments.",
+    images: [HOME_PREVIEW]
   },
   robots: {
     index: true,
