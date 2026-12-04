@@ -97,6 +97,10 @@ _Avoid_: info panel, description card
 The inputs that change the open Sketch's or live Day's settings, or pick among a Day's Pictures, shown in the Rail below its Caption.
 _Avoid_: panel, settings menu, HUD
 
+**Note**:
+A short line of sourced history about what the open sheet shows, as Geometry gives each figure: printed in soft ink in its Controls, its source kept beside it in the code. It gives a claim as its source's, never as the sheet's own.
+_Avoid_: fact, tip, caption, description
+
 **Status line**:
 The Title block's status cell, where the open sheet says what's happening: loading or an error when it has something to say, otherwise running, paused, or why it's paused. A Sketch or live Day where nothing moves on its own, such as Mandelbrot, reads still and has no pause; so do a cover sheet and a Day shown by its Pictures. A Sketch that draws sound reads waiting until a source is chosen.
 _Avoid_: toast, notification, alert

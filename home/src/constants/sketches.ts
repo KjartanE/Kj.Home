@@ -155,6 +155,24 @@ export const SKETCHES = [
       "A rhombohedron tipped end over end, rocking at its own angles and painting the tumbling-blocks star its footprints close into. Then three rolling puzzles on the same engine: roll it onto the goal sitting as its phantom does, stand a block on its end on the goal, and roll a triangular bipyramid over every triangle of its board. Drawn shaded in ink, outlined, hatched, or in rhombux's own colours.",
     tech: ["Canvas 2D", "TypeScript"],
     still: true
+  },
+  {
+    slug: "staves",
+    title: "Stave Book",
+    description: "Icelandic magic staves, built from their parts",
+    longDescription:
+      "Staves as the Icelandic grimoires draw them, from wheels of arms like Ægishjálmur to Talbyrðingur's hall of frames, built from their parts: a number picks a form, a symmetry and the few caps and ornaments a stave keeps to, and the staves go on from Huld's thirty, at No. XXXI. Raise the complexity for more members, branches and arms that end in arms; set four on a page as Huld does. Save one as SVG or G-code for a pen plotter.",
+    tech: ["Canvas 2D", "TypeScript"],
+    still: true
+  },
+  {
+    slug: "runes",
+    title: "Letters and Runes",
+    description: "A message in the rune and cipher alphabets of an Icelandic book",
+    longDescription:
+      "Huld, an Icelandic book of the 1800s, sets out some 300 alphabets, rune rows and the made-up secret scripts called villuletur, each on a ruled row under its key letters. Redrawn here as pen strokes: write a message and it is set on a page in any of them, compared row by row, or laid out as Huld's own table. Save a page as SVG or G-code for a pen plotter.",
+    tech: ["Canvas 2D", "TypeScript"],
+    still: true
   }
 ] as const satisfies readonly Sketch[];
 

@@ -28,7 +28,9 @@ const SKETCH_COMPONENTS: Record<SketchSlug, ComponentType> = {
   isocube: dynamic(() => import("@/components/isocube/Sketch"), { ssr: false, loading: SketchLoading }),
   delaunay: dynamic(() => import("@/components/delaunay/Sketch"), { ssr: false, loading: SketchLoading }),
   escher: dynamic(() => import("@/components/escher/Sketch"), { ssr: false, loading: SketchLoading }),
-  rhombux: dynamic(() => import("@/components/rhombux/Sketch"), { ssr: false, loading: SketchLoading })
+  rhombux: dynamic(() => import("@/components/rhombux/Sketch"), { ssr: false, loading: SketchLoading }),
+  staves: dynamic(() => import("@/components/staves/Sketch"), { ssr: false, loading: SketchLoading }),
+  runes: dynamic(() => import("@/components/runes/Sketch"), { ssr: false, loading: SketchLoading })
 };
 
 /**
