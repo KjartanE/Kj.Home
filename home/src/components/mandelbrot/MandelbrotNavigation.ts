@@ -1,3 +1,4 @@
+import { watchGestures, type Drag, type Pinch, type Point } from "@/lib/gestures";
 import { formatDecimal, parseDecimal, rescale, scaledToFixed } from "./fixed";
 import { bitsForZoom } from "./reference";
 
@@ -13,6 +14,8 @@ const STEP_ZOOM_LOG2 = Math.log2(1.2);
 const WHEEL_ZOOM_LOG2 = Math.log2(1.15);
 /** Shift makes every zoom step this many times bigger. */
 const FAST_ZOOM_LOG2 = 3;
+/** A double tap (or double-click) zooms in this much about the tap, a two-finger tap out: 2×. Shift makes it 8×. */
+const TAP_ZOOM_LOG2 = 1;
 
 export type Direction = "up" | "down" | "left" | "right";
 
@@ -60,9 +63,9 @@ function abs(n: bigint): bigint {
 }
 
 /**
- * Pan and zoom for the explorer: drag and wheel on the canvas, plus the step commands the Rail
- * and the keyboard use. Every change glides towards its target; the explorer reads
- * `getCurrentView` each frame it draws.
+ * Pan and zoom for the explorer: drag and wheel on the canvas, pinch, double tap (or double-click) to zoom in and a
+ * two-finger tap to zoom out, plus the step commands the Rail and the keyboard use. Every change but a drag or a pinch,
+ * which follow the fingers, glides towards its target; the explorer reads `getCurrentView` each frame it draws.
  *
  * The centre is fixed point whose fraction bits grow with the zoom (never shrinking), so a view
  * at any depth is exact; the zoom is kept as log2, which is also what the glide eases.
@@ -80,9 +83,7 @@ export class MandelbrotNavigation {
   private aspect = 1;
   private animationFrameId: number | null = null;
   private isAnimating = false;
-  private dragPointerId: number | null = null;
-  private dragMoved = false;
-  private lastPointerPos = { x: 0, y: 0 };
+  private stopGestures: (() => void) | null = null;
   private settleTimer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
 
@@ -95,8 +96,8 @@ export class MandelbrotNavigation {
   /** Fires when the view comes to rest: a glide has finished or a drag has ended. */
   public onIdle?: () => void;
   /**
-   * Fires with the view the visitor has moved to once they let go: on pointer release after a
-   * drag, or once wheel turns, keys and buttons pause. Never per frame.
+   * Fires with the view the visitor has moved to once they let go: on lifting the last pointer
+   * after a drag or pinch, or once wheel turns, taps, keys and buttons pause. Never per frame.
    */
   public onSettle?: (view: View) => void;
   public get animating(): boolean {
@@ -106,9 +107,6 @@ export class MandelbrotNavigation {
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
     this.handleWheel = this.handleWheel.bind(this);
-    this.handlePointerDown = this.handlePointerDown.bind(this);
-    this.handlePointerMove = this.handlePointerMove.bind(this);
-    this.handlePointerEnd = this.handlePointerEnd.bind(this);
     this.animate = this.animate.bind(this);
   }
 
@@ -160,14 +158,23 @@ export class MandelbrotNavigation {
 
   init() {
     this.canvas.addEventListener("wheel", this.handleWheel, { passive: false });
-    this.canvas.addEventListener("pointerdown", this.handlePointerDown);
-    // The canvas captures the dragging pointer, so moves and the release reach it even outside the Stage.
-    this.canvas.addEventListener("pointermove", this.handlePointerMove);
-    this.canvas.addEventListener("pointerup", this.handlePointerEnd);
-    this.canvas.addEventListener("pointercancel", this.handlePointerEnd);
-    this.canvas.addEventListener("lostpointercapture", this.handlePointerEnd);
+    // The canvas captures each pressing pointer, so moves and the release reach it even outside the Stage.
+    this.stopGestures = watchGestures(this.canvas, {
+      drag: (drag) => this.dragBy(drag),
+      pinch: (pinch) => this.pinchBy(pinch),
+      doubleTap: (tap) => this.zoomAboutPoint(tap.shiftKey ? FAST_ZOOM_LOG2 : TAP_ZOOM_LOG2, tap),
+      twoFingerTap: (at) => this.zoomAboutPoint(-TAP_ZOOM_LOG2, at),
+      start: () => {
+        this.canvas.style.cursor = "grabbing";
+      },
+      end: () => {
+        this.canvas.style.cursor = "crosshair";
+        this.settleNow();
+        this.onIdle?.();
+      }
+    });
     this.canvas.style.cursor = "crosshair";
-    // Touch drags pan the view instead of scrolling or zooming the page.
+    // Touch drags and pinches move the view instead of scrolling or zooming the page.
     this.canvas.style.touchAction = "none";
     this.changed();
   }
@@ -175,11 +182,8 @@ export class MandelbrotNavigation {
   cleanup() {
     this.disposed = true;
     this.canvas.removeEventListener("wheel", this.handleWheel);
-    this.canvas.removeEventListener("pointerdown", this.handlePointerDown);
-    this.canvas.removeEventListener("pointermove", this.handlePointerMove);
-    this.canvas.removeEventListener("pointerup", this.handlePointerEnd);
-    this.canvas.removeEventListener("pointercancel", this.handlePointerEnd);
-    this.canvas.removeEventListener("lostpointercapture", this.handlePointerEnd);
+    this.stopGestures?.();
+    this.stopGestures = null;
     if (this.animationFrameId !== null) cancelAnimationFrame(this.animationFrameId);
     this.animationFrameId = null;
     this.isAnimating = false;
@@ -242,44 +246,58 @@ export class MandelbrotNavigation {
     const delta = event.deltaY !== 0 ? event.deltaY : event.shiftKey ? event.deltaX : 0;
     if (delta === 0) return;
     const rect = this.canvas.getBoundingClientRect();
-    const x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
-    const y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
     const step = event.shiftKey ? FAST_ZOOM_LOG2 : WHEEL_ZOOM_LOG2;
-    this.zoomAbout(delta > 0 ? -step : step, x, y);
+    this.zoomAboutPoint(delta > 0 ? -step : step, { x: event.clientX - rect.left, y: event.clientY - rect.top });
   }
 
-  private handlePointerDown(event: PointerEvent) {
-    if (event.button !== 0 || this.dragPointerId !== null) return;
-    this.dragPointerId = event.pointerId;
-    this.dragMoved = false;
-    this.lastPointerPos = { x: event.clientX, y: event.clientY };
-    this.canvas.setPointerCapture(event.pointerId);
-    this.canvas.style.cursor = "grabbing";
+  /** A point on the canvas, in CSS pixels from its top left, in [-1, 1] view units with y up. */
+  private viewUnits({ x, y }: Point): Point {
+    const rect = this.canvas.getBoundingClientRect();
+    return { x: (x / (rect.width || 1)) * 2 - 1, y: 1 - (y / (rect.height || 1)) * 2 };
   }
 
-  private handlePointerMove(event: PointerEvent) {
-    if (event.pointerId !== this.dragPointerId) return;
-    const dx = event.clientX - this.lastPointerPos.x;
-    const dy = event.clientY - this.lastPointerPos.y;
-    if (dx === 0 && dy === 0) return;
-    this.lastPointerPos = { x: event.clientX, y: event.clientY };
-    this.dragMoved = true;
+  /** Moves the view under the pointer by (dx, dy) CSS pixels, at once: the view goes where the fingers go. */
+  private panNow(dx: number, dy: number) {
     // The view is 2^(2 − zoom) wide across the canvas's CSS width.
-    const width = this.canvas.clientWidth || 1;
+    const width = this.canvas.getBoundingClientRect().width || 1;
     this.cx -= scaledToFixed(dx / width, 2 - this.zoomLog2, this.bits);
     this.cy += scaledToFixed(dy / width, 2 - this.zoomLog2, this.bits);
     this.targetX = this.cx;
     this.targetY = this.cy;
+  }
+
+  private dragBy({ dx, dy }: Drag) {
+    this.panNow(dx, dy);
     this.changed();
   }
 
-  /** Release, cancel, or capture lost: whichever comes first ends the drag. */
-  private handlePointerEnd(event: PointerEvent) {
-    if (event.pointerId !== this.dragPointerId) return;
-    this.dragPointerId = null;
-    this.canvas.style.cursor = "crosshair";
-    if (this.dragMoved) this.settleNow();
-    this.onIdle?.();
+  /** Zooms the view on screen (not its target) by `log2Factor` at once, keeping the complex point at view (x, y) still. */
+  private zoomNow(log2Factor: number, x: number, y: number) {
+    const before = this.zoomLog2;
+    const next = Math.min(MAX_ZOOM_LOG2, Math.max(MIN_ZOOM_LOG2, before + log2Factor));
+    this.targetZoomLog2 = next;
+    this.ensureBits();
+    const keep = 1 - 2 ** (before - next);
+    this.cx += scaledToFixed(x * keep, 1 - before, this.bits);
+    this.cy += scaledToFixed((y / this.aspect) * keep, 1 - before, this.bits);
+    this.zoomLog2 = next;
+    this.targetX = this.cx;
+    this.targetY = this.cy;
+  }
+
+  /** Two fingers: the view follows their middle, and zooms with their spread about it. */
+  private pinchBy({ dx, dy, scale, x, y }: Pinch) {
+    this.panNow(dx, dy);
+    const at = this.viewUnits({ x, y });
+    if (scale > 0 && scale !== 1) this.zoomNow(Math.log2(scale), at.x, at.y);
+    this.changed();
+    this.onZoomChange?.(this.zoomLog2);
+  }
+
+  /** Glides a zoom of `log2Factor` about the point at (x, y) CSS pixels on the canvas: a double tap, a two-finger tap. */
+  private zoomAboutPoint(log2Factor: number, point: Point) {
+    const at = this.viewUnits(point);
+    this.zoomAbout(log2Factor, at.x, at.y);
   }
 
   /** Zooms in a step (8× with `fast`, otherwise 1.2×) about the centre. */

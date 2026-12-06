@@ -1,9 +1,11 @@
 import { NO_WEBGL2 } from "@/components/shell/contract";
+import { watchGestures, type Drag, type Pinch } from "@/lib/gestures";
 import { bufferSize, observeBox } from "@/lib/observe-size";
 import { Camera3D } from "./lib/camera";
 import { GpuLattice } from "./lib/gpu/gpu-lattice";
 import { LatticeOccluder } from "./lib/lattice-occluder";
 import { effectiveBeam, orderedFades, uniformsFor, type LatticeStyle } from "./lib/lattice-params";
+import { deviceLook, screenAngle, turnBetween, type Look } from "./lib/motion";
 import { Occluder } from "./lib/occluder";
 import { Projection } from "./lib/projection";
 import { RenderPool, type Chunk, type Quality, type RenderJob } from "./lib/render-pool";
@@ -18,7 +20,6 @@ export interface EscherLook {
   scene: SceneName;
   params: SceneParams;
   solid: boolean;
-  endless: boolean;
   curvature: number;
   fov: number;
   /** The pen's width on screen, CSS px. */
@@ -52,7 +53,7 @@ export interface EscherStats {
 
 export interface EscherCallbacks {
   onStats: (stats: EscherStats) => void;
-  /** The visitor moved the camera: once a look or a flight ends. */
+  /** The visitor moved the camera: once a look, a gesture or a flight ends, or the phone stops steering. */
   onPose: (pose: Pose) => void;
   /** The wheel changed the field of view. */
   onFov: (fov: number) => void;
@@ -74,6 +75,12 @@ const FLY: Record<string, [number, number, number]> = {
 const FLY_SPEED = 240;
 /** Radians of look per pixel of drag. */
 const LOOK = 0.0035;
+/** World units flown per e-fold of a pinch's spread: spreading two fingers twice as far flies about two bays. */
+const PINCH_FLY = 300;
+/** How deep a two-finger slide's grip is: the scene this far ahead keeps under the fingers. */
+const SLIDE_DEPTH = 120;
+/** Turns of the phone smaller than this, in radians (about a tenth of a degree), leave the view where it is. */
+const MOTION_STILL = 0.002;
 /** Degrees of field of view per unit of wheel. */
 const WHEEL_FOV = 0.05;
 export const FOV = { min: 40, max: 170 };
@@ -91,16 +98,17 @@ function rgb(hex: string): [number, number, number] {
   return [((value >> 16) & 255) / 255, ((value >> 8) & 255) / 255, (value & 255) / 255];
 }
 
-/** The scenes the GPU draws: the endless scaffold and the cubic lattice. */
-export function drawsEndless(scene: SceneName, endless: boolean): boolean {
-  return scene === "Cubic Lattice" || (scene === "Scaffold Study" && endless);
+/** The scene the GPU draws: the endless cubic lattice. */
+export function drawsEndless(scene: SceneName): boolean {
+  return scene === "Cubic Lattice";
 }
 
 /**
  * MC Escher's lab, drawn on the Stage as the pen plotter sketch drew it (`MC_Escher/main.js`): the endless lattice in
  * a WebGL2 shader, the finite scenes as polylines built by a pool of workers (a quick preview while things move, then
  * full quality once they rest), hidden lines removed where asked. Drag to look, keys to fly, the wheel for the field
- * of view. Lives in `container` until `dispose`.
+ * of view; on a phone, pinch to fly and slide with two fingers, and in fullscreen the phone's motion can steer the view
+ * (`setMotion`). Lives in `container` until `dispose`.
  */
 export class EscherView {
   private readonly container: HTMLElement;
@@ -131,7 +139,12 @@ export class EscherView {
   private readonly held = new Set<string>();
   private fast = false;
   private flew = false;
-  private drag: { id: number; x: number; y: number } | null = null;
+  private readonly stopGestures: () => void;
+  /**
+   * The phone steering the view, while it does: the yaw added to the phone's (the camera's own where it began, plus
+   * drags since), and the phone's look last applied.
+   */
+  private motion: { yawOffset: number | null; last: Look | null } | null = null;
   private disposed = false;
 
   constructor(container: HTMLElement, callbacks: EscherCallbacks, makeWorker: () => Worker) {
@@ -174,10 +187,17 @@ export class EscherView {
       this.invalidate();
     });
 
-    container.addEventListener("pointerdown", this.onPointerDown);
-    container.addEventListener("pointermove", this.onPointerMove);
-    container.addEventListener("pointerup", this.onPointerUp);
-    container.addEventListener("pointercancel", this.onPointerUp);
+    this.stopGestures = watchGestures(container, {
+      drag: this.onDrag,
+      pinch: this.onPinch,
+      start: () => {
+        container.style.cursor = "grabbing";
+      },
+      end: () => {
+        container.style.cursor = "";
+        this.callbacks.onPose(this.pose());
+      }
+    });
     container.addEventListener("wheel", this.onWheel, { passive: false });
   }
 
@@ -191,14 +211,14 @@ export class EscherView {
     return canvas;
   }
 
-  /** Whether the GPU draws what is showing: the endless scenes, where WebGL2 is here. */
+  /** Whether the GPU draws what is showing: the endless lattice, where WebGL2 is here. */
   private get gpuActive(): boolean {
-    return this.gpu !== null && this.look !== null && drawsEndless(this.look.scene, this.look.endless);
+    return this.gpu !== null && this.look !== null && drawsEndless(this.look.scene);
   }
 
   /**
-   * Takes new settings: a new scene, its settings, solidity or endlessness rebuild it; the lens and pen only redraw.
-   * A new scene puts the camera at `pose`.
+   * Takes new settings: a new scene, its settings or solidity rebuild it; the lens and pen only redraw. A new scene
+   * puts the camera at `pose`.
    */
   configure(look: EscherLook, pose: Pose): void {
     const previous = this.look;
@@ -207,14 +227,13 @@ export class EscherView {
       !previous ||
       previous.scene !== look.scene ||
       previous.solid !== look.solid ||
-      previous.endless !== look.endless ||
       JSON.stringify(previous.params) !== JSON.stringify(look.params);
     if (!previous || previous.scene !== look.scene) this.setPose(pose);
     if (this.projection.curvature !== look.curvature) this.projection.setCurvature(look.curvature);
     if (this.projection.fovDeg !== look.fov) this.projection.setFov(look.fov);
     this.gpuCanvas.style.display = this.gpuActive ? "block" : "none";
     this.cpuCanvas.style.display = this.gpuActive ? "none" : "block";
-    this.callbacks.onFailure(drawsEndless(look.scene, look.endless) && !this.gpu ? NO_WEBGL2 : null);
+    this.callbacks.onFailure(drawsEndless(look.scene) && !this.gpu ? NO_WEBGL2 : null);
     if (rebuild) this.rebuild();
     else this.drawChunks();
     this.invalidate();
@@ -226,8 +245,57 @@ export class EscherView {
     const limit = Math.PI / 2 - 0.01;
     this.camera.pitch = Math.max(-limit, Math.min(limit, pose.pitch));
     this.camera.roll = 0;
+    // While the phone steers, it keeps steering from this heading.
+    if (this.motion) this.motion = { yawOffset: null, last: null };
     this.invalidate();
   }
+
+  /**
+   * Lets the phone's motion steer the view, or stops it: turning, tilting and rolling the phone turn the camera as
+   * if the phone were a window onto the scene, from the heading the camera had. Stopping levels the view again.
+   */
+  setMotion(on: boolean): void {
+    if (on === (this.motion !== null) || this.disposed) return;
+    if (on) {
+      this.motion = { yawOffset: null, last: null };
+      window.addEventListener("deviceorientation", this.onOrientation);
+      return;
+    }
+    window.removeEventListener("deviceorientation", this.onOrientation);
+    this.motion = null;
+    // Roll is only ever the phone's: by hand the view stays level.
+    this.camera.roll = 0;
+    this.invalidate();
+    this.callbacks.onPose(this.pose());
+  }
+
+  /** Whether the phone's motion has come through since it was let steer (where the browser asks first, once allowed). */
+  sensingMotion(): boolean {
+    return !!this.motion?.last;
+  }
+
+  private onOrientation = (event: DeviceOrientationEvent) => {
+    const motion = this.motion;
+    if (!motion || event.alpha === null || event.beta === null || event.gamma === null) return;
+    const look = deviceLook(event.alpha, event.beta, event.gamma, screenAngle());
+    motion.yawOffset ??= this.camera.yaw - look.yaw;
+    const { last } = motion;
+    // A phone held still still trembles: below a tenth of a degree the view stays put, so a finite scene can refine.
+    if (
+      last &&
+      Math.abs(turnBetween(last.yaw, look.yaw)) < MOTION_STILL &&
+      Math.abs(look.pitch - last.pitch) < MOTION_STILL &&
+      Math.abs(turnBetween(last.roll, look.roll)) < MOTION_STILL
+    ) {
+      return;
+    }
+    motion.last = look;
+    this.camera.yaw = look.yaw + motion.yawOffset;
+    const limit = Math.PI / 2 - 0.01;
+    this.camera.pitch = Math.max(-limit, Math.min(limit, look.pitch));
+    this.camera.roll = look.roll;
+    this.invalidate();
+  };
 
   /** The camera's pose now. */
   pose(): Pose {
@@ -254,7 +322,7 @@ export class EscherView {
     const look = this.look;
     if (!look) return;
     this.sceneVersion++;
-    if (drawsEndless(look.scene, look.endless)) {
+    if (drawsEndless(look.scene)) {
       // The shader is the whole live view; nothing is kept.
       this.scene = { segments: [], quads: [] };
       this.occluder = null;
@@ -537,29 +605,26 @@ export class EscherView {
     return new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
   }
 
-  /* ---------- Looking ---------- */
+  /* ---------- Looking and flying by hand ---------- */
 
-  private onPointerDown = (event: PointerEvent) => {
-    if (this.drag || (event.pointerType === "mouse" && event.button !== 0)) return;
-    // No preventDefault: the press must still focus the Stage, so its keys work.
-    this.container.setPointerCapture(event.pointerId);
-    this.drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
-    this.container.style.cursor = "grabbing";
-  };
-
-  private onPointerMove = (event: PointerEvent) => {
-    if (!this.drag || event.pointerId !== this.drag.id) return;
-    this.camera.look((event.clientX - this.drag.x) * LOOK, -(event.clientY - this.drag.y) * LOOK);
-    this.drag = { id: this.drag.id, x: event.clientX, y: event.clientY };
+  /** A drag looks around; while the phone steers, it only turns the heading the phone steers from. */
+  private onDrag = ({ dx, dy }: Drag) => {
+    const motion = this.motion;
+    if (motion) {
+      if (motion.yawOffset !== null) motion.yawOffset += dx * LOOK;
+      this.camera.yaw += dx * LOOK;
+    } else {
+      this.camera.look(dx * LOOK, -dy * LOOK);
+    }
     this.invalidate();
   };
 
-  private onPointerUp = (event: PointerEvent) => {
-    if (!this.drag || event.pointerId !== this.drag.id) return;
-    if (this.container.hasPointerCapture(event.pointerId)) this.container.releasePointerCapture(event.pointerId);
-    this.drag = null;
-    this.container.style.cursor = "";
-    this.callbacks.onPose(this.pose());
+  /** Two fingers fly: spreading them flies ahead along the view, closing them back; moving them together slides. */
+  private onPinch = ({ dx, dy, scale }: Pinch) => {
+    // The scene SLIDE_DEPTH ahead keeps under the fingers: a pixel there is this many world units.
+    const grip = SLIDE_DEPTH / Math.max(1, this.projection.focal);
+    this.camera.slide(-dx * grip, dy * grip, Math.log(scale) * PINCH_FLY);
+    this.invalidate();
   };
 
   private onWheel = (event: WheelEvent) => {
@@ -574,14 +639,13 @@ export class EscherView {
 
   dispose(): void {
     this.disposed = true;
+    window.removeEventListener("deviceorientation", this.onOrientation);
+    this.motion = null;
     cancelAnimationFrame(this.request);
     this.stopObserving();
     this.pool.dispose();
     this.gpu?.dispose();
-    this.container.removeEventListener("pointerdown", this.onPointerDown);
-    this.container.removeEventListener("pointermove", this.onPointerMove);
-    this.container.removeEventListener("pointerup", this.onPointerUp);
-    this.container.removeEventListener("pointercancel", this.onPointerUp);
+    this.stopGestures();
     this.container.removeEventListener("wheel", this.onWheel);
     this.cpuCanvas.remove();
     this.gpuCanvas.remove();

@@ -45,6 +45,14 @@ export class Camera3D {
     this.pos.y += dUp;
   }
 
+  /** Moves along the view itself: its right, its up and where it looks, pitch and roll included. */
+  slide(dRight: number, dUp: number, dForward: number): void {
+    const { right, up, fwd } = this.basis();
+    this.pos.x += right.x * dRight + up.x * dUp + fwd.x * dForward;
+    this.pos.y += right.y * dRight + up.y * dUp + fwd.y * dForward;
+    this.pos.z += right.z * dRight + up.z * dUp + fwd.z * dForward;
+  }
+
   basis(): Basis {
     const sy = Math.sin(this.yaw);
     const cy = Math.cos(this.yaw);

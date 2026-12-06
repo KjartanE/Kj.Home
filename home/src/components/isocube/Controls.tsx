@@ -44,6 +44,7 @@ export function Controls({ settings, onChange, started, length, eaten, onStartOv
           </Action>
         </Actions>
         {!started && <Hint>steer to start</Hint>}
+        <Hint className="hidden pointer-coarse:block">swipe the way to go</Hint>
         <Hint>keys: w up · s down · a left · d right · or the arrows · space play/pause</Hint>
       </ControlGroup>
       <ControlGroup title="arena">
@@ -55,7 +56,8 @@ export function Controls({ settings, onChange, started, length, eaten, onStartOv
         <Actions>
           <Action onClick={onCentre}>centre</Action>
         </Actions>
-        <Hint>drag to pan · scroll to zoom</Hint>
+        <Hint className="pointer-coarse:hidden">drag to pan · scroll to zoom</Hint>
+        <Hint className="hidden pointer-coarse:block">two-finger drag to pan · pinch to zoom</Hint>
         <Hint>keys: home centre</Hint>
       </ControlGroup>
     </>

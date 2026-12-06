@@ -3,11 +3,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SketchControls, usePaper, usePlayback, useSheetStill, useStageKeydown } from "@/components/shell/contract";
 import { useSavedState } from "@/hooks/useSavedState";
+import { watchGestures } from "@/lib/gestures";
 import { bufferSize, observeBox } from "@/lib/observe-size";
 import type { Paper } from "@/lib/paper";
 import { heavyRuleNear } from "@/lib/ruling";
 import { Controls } from "./Controls";
-import { arena, key, newGame, step, steer, type Cell, type Game, type Steer } from "./game";
+import { arena, iso, key, newGame, step, steer, steerToward, type Cell, type Game, type Steer } from "./game";
 import { DEFAULTS, START_VIEW, ZOOM, type IsoView } from "./settings";
 
 /** The Stage as the arena is drawn on it: its size in CSS pixels, its buffer, and its centre crossing. */
@@ -30,10 +31,8 @@ const WHEEL = { rate: 0.0015, most: 1.25 };
 
 const ARROWS: Record<string, Steer> = { ArrowUp: "w", ArrowDown: "s", ArrowLeft: "a", ArrowRight: "d" };
 
-/** A cell's place at a unit size, before the view: column to the right and down, row to the left and down, z up. */
-function iso([c, r, z]: Cell): [number, number] {
-  return [((c - r) * Math.sqrt(3)) / 2, (c + r) / 2 - z];
-}
+/** A finger steers once it has swiped this far, in CSS pixels, and again each time it goes as far again. */
+const SWIPE_PX = 28;
 
 /** The box the arena fills at a unit size, hexagons and all. */
 function arenaBox(cells: readonly Cell[]): { minX: number; minY: number; maxX: number; maxY: number } {
@@ -240,67 +239,71 @@ export default function IsocubeSketch() {
 
   const saveView = useCallback((view: IsoView) => setSettings((previous) => ({ ...previous, view })), [setSettings]);
 
-  // Panning and zooming the view.
+  /** Turns the snake the way a finger swiped on screen, and starts the game if it was waiting. */
+  const swipeRef = useRef<(dx: number, dy: number) => void>(() => {});
+
+  // Steering with a finger, panning by dragging (or with two fingers), and zooming with the wheel or a pinch.
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    let drag: { id: number; x: number; y: number } | null = null;
     let wheelTimer: ReturnType<typeof setTimeout> | undefined;
-    const local = (event: { clientX: number; clientY: number }) => {
-      const rect = canvas.getBoundingClientRect();
-      return { x: event.clientX - rect.left, y: event.clientY - rect.top };
-    };
-    const onDown = (event: PointerEvent) => {
-      if (drag || (event.pointerType === "mouse" && event.button !== 0)) return;
-      canvas.setPointerCapture(event.pointerId);
-      drag = { id: event.pointerId, ...local(event) };
-      canvas.style.cursor = "grabbing";
-    };
-    const onMove = (event: PointerEvent) => {
-      if (!drag || event.pointerId !== drag.id) return;
-      const at = local(event);
+    /** The view moved in this gesture, so its end is worth saving. */
+    let viewMoved = false;
+    const pan = (dx: number, dy: number) => {
       const view = viewRef.current;
-      viewRef.current = { ...view, panX: view.panX + at.x - drag.x, panY: view.panY + at.y - drag.y };
-      drag = { id: drag.id, ...at };
+      viewRef.current = { ...view, panX: view.panX + dx, panY: view.panY + dy };
+      viewMoved = true;
       drawRef.current();
     };
-    const onUp = (event: PointerEvent) => {
-      if (!drag || event.pointerId !== drag.id) return;
-      if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
-      drag = null;
-      canvas.style.cursor = "";
-      saveView(viewRef.current);
-    };
-    const onWheel = (event: WheelEvent) => {
-      event.preventDefault();
-      const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 400 : 1);
-      const factor = Math.min(WHEEL.most, Math.max(1 / WHEEL.most, Math.exp(-delta * WHEEL.rate)));
+    /** Zooms by `factor`, the point at (x, y) on the canvas staying put: the pan scales about it. */
+    const zoomAt = (factor: number, x: number, y: number) => {
       const view = viewRef.current;
       const zoom = Math.min(ZOOM.max, Math.max(ZOOM.min, view.zoom * factor));
-      if (zoom === view.zoom) return;
-      // The point under the pointer stays put: pan scales about it.
       const pin = frameRef.current;
-      if (!pin) return;
-      const { x, y } = local(event);
+      if (zoom === view.zoom || !pin) return false;
       const fromPinX = x - (pin.pinX + view.panX);
       const fromPinY = y - (pin.pinY + view.panY);
       const k = zoom / view.zoom;
       viewRef.current = { zoom, panX: view.panX + fromPinX * (1 - k), panY: view.panY + fromPinY * (1 - k) };
+      viewMoved = true;
       drawRef.current();
+      return true;
+    };
+    const stopGestures = watchGestures(
+      canvas,
+      {
+        // A mouse or a pen drags to pan; a finger swipes to steer, and pans with a second finger.
+        drag: ({ dx, dy }) => pan(dx, dy),
+        swipe: (dx, dy) => swipeRef.current(dx, dy),
+        pinch: ({ dx, dy, scale, x, y }) => {
+          pan(dx, dy);
+          zoomAt(scale, x, y);
+        },
+        start: () => {
+          canvas.style.cursor = "grabbing";
+        },
+        end: () => {
+          canvas.style.cursor = "";
+          if (viewMoved) saveView(viewRef.current);
+          viewMoved = false;
+        }
+      },
+      { swipeStep: () => SWIPE_PX }
+    );
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 400 : 1);
+      const factor = Math.min(WHEEL.most, Math.max(1 / WHEEL.most, Math.exp(-delta * WHEEL.rate)));
+      const rect = canvas.getBoundingClientRect();
+      if (!zoomAt(factor, event.clientX - rect.left, event.clientY - rect.top)) return;
+      viewMoved = false;
       clearTimeout(wheelTimer);
       wheelTimer = setTimeout(() => saveView(viewRef.current), 250);
     };
-    canvas.addEventListener("pointerdown", onDown);
-    canvas.addEventListener("pointermove", onMove);
-    canvas.addEventListener("pointerup", onUp);
-    canvas.addEventListener("pointercancel", onUp);
     canvas.addEventListener("wheel", onWheel, { passive: false });
     return () => {
       clearTimeout(wheelTimer);
-      canvas.removeEventListener("pointerdown", onDown);
-      canvas.removeEventListener("pointermove", onMove);
-      canvas.removeEventListener("pointerup", onUp);
-      canvas.removeEventListener("pointercancel", onUp);
+      stopGestures();
       canvas.removeEventListener("wheel", onWheel);
     };
   }, [saveView]);
@@ -318,13 +321,27 @@ export default function IsocubeSketch() {
     drawRef.current();
   };
 
+  const steerWay = (way: Steer) => {
+    setGame((current) => ({ ...current, heading: steer(current.heading, way) }));
+    start();
+  };
+  // A swipe goes the way it points as drawn, where a key turns the snake from its own heading, as the source's do.
+  useEffect(() => {
+    swipeRef.current = (dx, dy) => {
+      setGame((current) => {
+        const way = steerToward(current.heading, dx, dy);
+        return way ? { ...current, heading: steer(current.heading, way) } : current;
+      });
+      start();
+    };
+  });
+
   useStageKeydown((event) => {
     const pressed = event.key.toLowerCase();
     const steering: Steer | undefined =
       ARROWS[event.key] ?? (["w", "a", "s", "d"].includes(pressed) ? (pressed as Steer) : undefined);
     if (steering) {
-      setGame((current) => ({ ...current, heading: steer(current.heading, steering) }));
-      start();
+      steerWay(steering);
     } else if (event.code === "Space") {
       if (event.repeat) return;
       if (!started) start();

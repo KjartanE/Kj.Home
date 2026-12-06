@@ -14,6 +14,8 @@ export const CELL_SIZES: readonly number[] = [1, 2, 4, 8, 24];
 export const DEFAULT_CELL_SIZE = 8;
 
 const DRAG_THRESHOLD = 3; // px before a press becomes a drag
+/** How far two fingers' spread must grow (or shrink) for the next cell size up (or down). */
+const PINCH_STEP = 1.5;
 const MAX_STEPS_PER_FRAME = 5;
 const WHEEL_IDLE_MS = 300;
 /** Wheel travel, in pixels, for each further zoom step once a turn of the wheel has begun. */
@@ -293,6 +295,13 @@ export function createBoard(options: BoardOptions): Board | null {
   let lastPaintCell: Cell | null = null;
   /** Where a pan began: the camera then, and the pointer. */
   let panFrom: { x: number; y: number; px: number; py: number } | null = null;
+  /** Fingers on the board, by pointer: two of them pinch, and the board follows their middle. */
+  const fingers = new Map<number, { x: number; y: number }>();
+  /**
+   * A pinch under way: the spread at the last size step, and where its pan began (the camera then, and the fingers'
+   * middle). It lasts until every finger has lifted, so the one left neither pans nor toggles a cell.
+   */
+  let pinch: { spread: number; from: { x: number; y: number; px: number; py: number }; moved: boolean } | null = null;
   let wheelTimer = 0;
   /** Wheel travel since the last zoom step, and when the wheel last turned. */
   let wheelTravel = 0;
@@ -313,7 +322,28 @@ export function createBoard(options: BoardOptions): Board | null {
     panFrom = { x: cam.x, y: cam.y, px, py };
   };
 
+  /** Both fingers' middle and spread. */
+  const fingerSpan = () => {
+    const [a, b] = [...fingers.values()];
+    return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, spread: Math.hypot(a.x - b.x, a.y - b.y) };
+  };
+
   const onPointerDown = (event: PointerEvent) => {
+    if (event.pointerType === "touch") {
+      if (fingers.size >= 2 || pinch) return;
+      fingers.set(event.pointerId, toCanvas(event));
+      if (fingers.size === 2) {
+        // A second finger: the first one's press is a pinch now, not a tap or a pan (a pan so far is kept).
+        const panned = dragMode === "pan";
+        pressed = false;
+        dragMode = "none";
+        panFrom = null;
+        canvas.setPointerCapture(event.pointerId);
+        const span = fingerSpan();
+        pinch = { spread: span.spread, from: { x: cam.x, y: cam.y, px: span.x, py: span.y }, moved: panned };
+        return;
+      }
+    }
     if (event.button !== 0 && event.button !== 2) return;
     const point = toCanvas(event);
     pressed = true;
@@ -338,7 +368,41 @@ export function createBoard(options: BoardOptions): Board | null {
     // touch-action and user-select already keep scrolling and text selection out of drags.
   };
 
+  const onPinchMove = (event: PointerEvent) => {
+    if (!pinch || !fingers.has(event.pointerId)) return;
+    fingers.set(event.pointerId, toCanvas(event));
+    if (fingers.size < 2) return;
+    const span = fingerSpan();
+    // A size up or down each time the spread has grown or shrunk enough, about the fingers' middle.
+    while (pinch.spread > 0 && span.spread / pinch.spread >= PINCH_STEP && cam.size !== CELL_SIZES.at(-1)) {
+      zoomAt(span.x, span.y, 1);
+      pinch.spread *= PINCH_STEP;
+      pinch.from = { x: cam.x, y: cam.y, px: span.x, py: span.y };
+      pinch.moved = true;
+    }
+    while (pinch.spread > 0 && span.spread / pinch.spread <= 1 / PINCH_STEP && cam.size !== CELL_SIZES[0]) {
+      zoomAt(span.x, span.y, -1);
+      pinch.spread /= PINCH_STEP;
+      pinch.from = { x: cam.x, y: cam.y, px: span.x, py: span.y };
+      pinch.moved = true;
+    }
+    // The board follows the fingers' middle, a whole cell at a time.
+    const x = pinch.from.x - Math.round((span.x - pinch.from.px) / cellPixels());
+    const y = pinch.from.y - Math.round((span.y - pinch.from.py) / cellPixels());
+    if (x !== cam.x || y !== cam.y) {
+      cam.x = x;
+      cam.y = y;
+      pinch.moved = true;
+      dirty = true;
+    }
+  };
+
   const onPointerMove = (event: PointerEvent) => {
+    if (pinch) {
+      onPinchMove(event);
+      return;
+    }
+    if (event.pointerType === "touch" && fingers.has(event.pointerId)) fingers.set(event.pointerId, toCanvas(event));
     const point = toCanvas(event);
     const cell = cellAt(point.x, point.y);
     if (stamp && (cursor?.x !== cell.x || cursor?.y !== cell.y)) dirty = true;
@@ -383,6 +447,15 @@ export function createBoard(options: BoardOptions): Board | null {
   };
 
   const onPointerUp = (event: PointerEvent) => {
+    fingers.delete(event.pointerId);
+    if (pinch) {
+      if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
+      if (fingers.size === 0) {
+        if (pinch.moved) settleView();
+        pinch = null;
+      }
+      return;
+    }
     if (!pressed) return;
     if (dragMode === "none" && event.button === 0) {
       const point = toCanvas(event);

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SketchControls, SketchStatus, usePaper, useStageKeydown } from "@/components/shell/contract";
 import { useSavedState } from "@/hooks/useSavedState";
 import { useStatusLine } from "@/hooks/useStatusLine";
+import { watchGestures } from "@/lib/gestures";
 import { bufferSize, observeBox } from "@/lib/observe-size";
 import type { Paper } from "@/lib/paper";
 import { heavyRuleNear } from "@/lib/ruling";
@@ -78,8 +79,11 @@ const DRIFT_RATE = 5;
 /** How much a mouse wheel's notch zooms, at most either way. */
 const WHEEL = { rate: 0.0015, most: 1.25 };
 
-/** A press that moves less than this, in CSS pixels, is a tap, which rolls; further, it is a drag, which pans. */
+/** A tap this near the piece points nowhere: it doesn't roll. */
 const TAP_PX = 5;
+
+/** A finger rolls again each time it travels a tile's length on screen, kept between these, in CSS pixels. */
+const SWIPE_PX = { least: 32, most: 80 };
 
 const KEY_WAYS: Record<string, Way> = {
   ArrowUp: "up",
@@ -350,30 +354,30 @@ export default function RhombuxSketch() {
     [commit]
   );
 
-  /** A tap rolls the piece onto a lit tile tapped (Fill, as rhombux), or else the way that best points at the tap. */
-  const tap = useCallback(
-    (x: number, y: number) => {
-      const frame = frameRef.current;
-      const game = lookRef.current.settings.game;
-      const current = playsRef.current[game];
-      if (!frame) return;
-      const place = placementOf(frame, current, viewsRef.current[game], game === "roll" ? driftRef.current.to : [0, 0]);
-      const moves = movesOf(current);
-      const tile = pictureFor(current).tiles.find((candidate) => candidate.legal && hitsTile(place, candidate, x, y));
-      const onto = tile && moves.find((move) => move.tile === tile.key);
-      if (onto) {
-        apply(onto.turn);
-        return;
-      }
+  /** Where the game in play is drawn now, with the drift it is heading for. */
+  const placeNow = useCallback((): { place: Placement; current: Play } | null => {
+    const frame = frameRef.current;
+    if (!frame) return null;
+    const game = lookRef.current.settings.game;
+    const current = playsRef.current[game];
+    const place = placementOf(frame, current, viewsRef.current[game], game === "roll" ? driftRef.current.to : [0, 0]);
+    return { place, current };
+  }, []);
+
+  /** Rolls the way that points most nearly along (dx, dy) on screen, if one is within about 70° of it. */
+  const rollToward = useCallback(
+    (dx: number, dy: number) => {
+      const placed = placeNow();
+      const reach = Math.hypot(dx, dy);
+      if (!placed || reach === 0) return;
+      const { place, current } = placed;
       const [px, py] = screenOf(place, restingAt(current));
-      const reach = Math.hypot(x - px, y - py);
-      if (reach < TAP_PX) return;
       let best: Turn | null = null;
       let bestAlong = 0.3;
-      for (const move of moves) {
+      for (const move of movesOf(current)) {
         const [mx, my] = screenOf(place, move.to);
         const length = Math.hypot(mx - px, my - py) || 1;
-        const along = ((mx - px) * (x - px) + (my - py) * (y - py)) / (length * reach);
+        const along = ((mx - px) * dx + (my - py) * dy) / (length * reach);
         if (along > bestAlong) {
           bestAlong = along;
           best = move.turn;
@@ -381,12 +385,33 @@ export default function RhombuxSketch() {
       }
       if (best) apply(best);
     },
-    [apply]
+    [apply, placeNow]
+  );
+
+  /** A tap rolls the piece onto a lit tile tapped (Fill, as rhombux), or else the way that best points at the tap. */
+  const tap = useCallback(
+    (x: number, y: number) => {
+      const placed = placeNow();
+      if (!placed) return;
+      const { place, current } = placed;
+      const tile = pictureFor(current).tiles.find((candidate) => candidate.legal && hitsTile(place, candidate, x, y));
+      const onto = tile && movesOf(current).find((move) => move.tile === tile.key);
+      if (onto) {
+        apply(onto.turn);
+        return;
+      }
+      const [px, py] = screenOf(place, restingAt(current));
+      if (Math.hypot(x - px, y - py) < TAP_PX) return;
+      rollToward(x - px, y - py);
+    },
+    [apply, placeNow, rollToward]
   );
   const tapRef = useRef(tap);
+  const rollTowardRef = useRef(rollToward);
   useEffect(() => {
     tapRef.current = tap;
-  }, [tap]);
+    rollTowardRef.current = rollToward;
+  }, [tap, rollToward]);
 
   const saveView = useCallback(() => {
     const game = lookRef.current.settings.game;
@@ -394,61 +419,28 @@ export default function RhombuxSketch() {
     setSaved((previous) => ({ ...previous, views: { ...previous.views, [game]: view } }));
   }, [setSaved]);
 
-  // Tapping to roll, dragging to pan, and zooming with the wheel.
+  // Tapping and swiping to roll, dragging (or two fingers) to pan, and zooming with the wheel or a pinch.
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    let press: { id: number; x: number; y: number; startX: number; startY: number; dragging: boolean } | null = null;
     let wheelTimer: ReturnType<typeof setTimeout> | undefined;
-    const local = (event: { clientX: number; clientY: number }) => {
-      const rect = canvas.getBoundingClientRect();
-      return { x: event.clientX - rect.left, y: event.clientY - rect.top };
-    };
+    /** The view moved in this gesture, so its end is worth saving. */
+    let viewMoved = false;
     const pan = (dx: number, dy: number) => {
       const game = lookRef.current.settings.game;
       const view = viewsRef.current[game];
       viewsRef.current = { ...viewsRef.current, [game]: { ...view, panX: view.panX + dx, panY: view.panY + dy } };
+      viewMoved = true;
       requestDrawRef.current();
     };
-    const onDown = (event: PointerEvent) => {
-      if (press || (event.pointerType === "mouse" && event.button !== 0)) return;
-      canvas.setPointerCapture(event.pointerId);
-      const at = local(event);
-      press = { id: event.pointerId, ...at, startX: at.x, startY: at.y, dragging: false };
-    };
-    const onMove = (event: PointerEvent) => {
-      if (!press || event.pointerId !== press.id) return;
-      const at = local(event);
-      if (!press.dragging) {
-        if (Math.hypot(at.x - press.startX, at.y - press.startY) < TAP_PX) return;
-        press.dragging = true;
-        canvas.style.cursor = "grabbing";
-      }
-      pan(at.x - press.x, at.y - press.y);
-      press.x = at.x;
-      press.y = at.y;
-    };
-    const onUp = (event: PointerEvent) => {
-      if (!press || event.pointerId !== press.id) return;
-      if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
-      const { dragging, startX, startY } = press;
-      press = null;
-      canvas.style.cursor = "";
-      if (dragging) saveView();
-      else if (event.type === "pointerup") tapRef.current(startX, startY);
-    };
-    const onWheel = (event: WheelEvent) => {
-      event.preventDefault();
+    /** Zooms by `factor`, the point at (x, y) on the canvas staying put: the pan scales about it. */
+    const zoomAt = (factor: number, x: number, y: number) => {
       const frame = frameRef.current;
-      if (!frame) return;
+      if (!frame) return false;
       const game = lookRef.current.settings.game;
       const view = viewsRef.current[game];
-      const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 400 : 1);
-      const factor = Math.min(WHEEL.most, Math.max(1 / WHEEL.most, Math.exp(-delta * WHEEL.rate)));
       const zoom = Math.min(ZOOM.max, Math.max(ZOOM.min, view.zoom * factor));
-      if (zoom === view.zoom) return;
-      // The point under the pointer stays put: the pan scales about it.
-      const { x, y } = local(event);
+      if (zoom === view.zoom) return false;
       const fromPinX = x - (frame.pinX + view.panX);
       const fromPinY = y - (frame.pinY + view.panY);
       const k = zoom / view.zoom;
@@ -456,24 +448,54 @@ export default function RhombuxSketch() {
         ...viewsRef.current,
         [game]: { zoom, panX: view.panX + fromPinX * (1 - k), panY: view.panY + fromPinY * (1 - k) }
       };
+      viewMoved = true;
       requestDrawRef.current();
+      return true;
+    };
+    const stopGestures = watchGestures(
+      canvas,
+      {
+        // A mouse or a pen drags to pan; a finger swipes to roll, and pans with a second finger.
+        drag: ({ dx, dy }) => pan(dx, dy),
+        swipe: (dx, dy) => rollTowardRef.current(dx, dy),
+        pinch: ({ dx, dy, scale, x, y }) => {
+          pan(dx, dy);
+          zoomAt(scale, x, y);
+        },
+        tap: ({ x, y }) => tapRef.current(x, y),
+        start: () => {
+          canvas.style.cursor = "grabbing";
+        },
+        end: () => {
+          canvas.style.cursor = "";
+          if (viewMoved) saveView();
+          viewMoved = false;
+        }
+      },
+      {
+        swipeStep: () => {
+          const side = placeNow()?.place.side ?? SWIPE_PX.least;
+          return Math.min(SWIPE_PX.most, Math.max(SWIPE_PX.least, side));
+        }
+      }
+    );
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 400 : 1);
+      const factor = Math.min(WHEEL.most, Math.max(1 / WHEEL.most, Math.exp(-delta * WHEEL.rate)));
+      const rect = canvas.getBoundingClientRect();
+      if (!zoomAt(factor, event.clientX - rect.left, event.clientY - rect.top)) return;
+      viewMoved = false;
       clearTimeout(wheelTimer);
       wheelTimer = setTimeout(saveView, 250);
     };
-    canvas.addEventListener("pointerdown", onDown);
-    canvas.addEventListener("pointermove", onMove);
-    canvas.addEventListener("pointerup", onUp);
-    canvas.addEventListener("pointercancel", onUp);
     canvas.addEventListener("wheel", onWheel, { passive: false });
     return () => {
       clearTimeout(wheelTimer);
-      canvas.removeEventListener("pointerdown", onDown);
-      canvas.removeEventListener("pointermove", onMove);
-      canvas.removeEventListener("pointerup", onUp);
-      canvas.removeEventListener("pointercancel", onUp);
+      stopGestures();
       canvas.removeEventListener("wheel", onWheel);
     };
-  }, [saveView]);
+  }, [saveView, placeNow]);
 
   /* ---------- what the Controls and keys do ---------- */
 

@@ -31,14 +31,17 @@ function decimalsOf(step: number): number | null {
   return null;
 }
 
-/** A sideways drag moves the value once it has gone this far; anything shorter is a click, to type. */
-const DRAG_START_PX = 3;
+/**
+ * A sideways drag moves the value once it has gone this far; anything shorter is a click, to type. A finger goes
+ * further first, so a tap that wobbles still types.
+ */
+const DRAG_START_PX = { touch: 8, other: 3 };
 
 /**
  * A number to set exactly, lettered like any value in the Rail (dotted underline on hover, the ink outline while
  * typing): type a value (Enter or leaving the field sets it, Esc puts it back), ↑ ↓ step it (shift: `bigStep`
- * steps), and with a mouse or pen, dragging it sideways sweeps it. Values are kept to `step`s from `min`, inside
- * `min`–`max`.
+ * steps), and dragging it sideways, with a mouse, a pen or a finger, sweeps it. Values are kept to `step`s from
+ * `min`, inside `min`–`max`.
  */
 export function NumberField({
   value,
@@ -64,7 +67,16 @@ export function NumberField({
     draftRef.current = text;
     setDraftState(text);
   };
-  const drag = React.useRef<{ pointer: number; x: number; from: number; moving: boolean; shift: boolean } | null>(null);
+  const drag = React.useRef<{
+    pointer: number;
+    x: number;
+    from: number;
+    moving: boolean;
+    shift: boolean;
+    touch: boolean;
+  } | null>(null);
+  /** A finger has just swept the value: its lift must not count as a tap, which would open the keyboard. */
+  const swept = React.useRef(false);
 
   const fit = React.useCallback(
     (raw: number) => {
@@ -120,23 +132,42 @@ export function NumberField({
 
   const editing = () => document.activeElement === inputRef.current;
 
-  // With a mouse or pen, a press on the field (while it isn't being typed in) is a drag to sweep, or a click to type.
-  // Touch keeps the browser's own tap to type, and swipes scroll.
+  // A press on the field (while it isn't being typed in) is a drag to sweep, or a click to type. A mouse or pen's
+  // press waits to see which. A finger's tap is left to the browser, which types; its swipes up and down scroll the
+  // Rail (touch-pan-y), so only a sideways one sweeps.
   const onPointerDown = (event: React.PointerEvent<HTMLInputElement>) => {
-    if (disabled || event.pointerType === "touch" || event.button !== 0 || editing()) return;
-    event.currentTarget.setPointerCapture(event.pointerId);
-    drag.current = { pointer: event.pointerId, x: event.clientX, from: value, moving: false, shift: event.shiftKey };
+    if (disabled || event.button !== 0 || editing()) return;
+    const touch = event.pointerType === "touch";
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // Already let go of: the drag simply ends with it.
+    }
+    swept.current = false;
+    drag.current = {
+      pointer: event.pointerId,
+      x: event.clientX,
+      from: value,
+      moving: false,
+      shift: event.shiftKey,
+      touch
+    };
   };
 
-  // No focus or text selection on the press itself: that waits to see whether it was a click.
+  // No focus or text selection on a mouse's press itself: that waits to see whether it was a click.
   const onMouseDown = (event: React.MouseEvent<HTMLInputElement>) => {
-    if (drag.current) event.preventDefault();
+    if (drag.current && !drag.current.touch) event.preventDefault();
   };
 
   const onPointerMove = (event: React.PointerEvent<HTMLInputElement>) => {
     const state = drag.current;
     if (!state || state.pointer !== event.pointerId) return;
-    if (!state.moving && Math.abs(event.clientX - state.x) < DRAG_START_PX) return;
+    const start = state.touch ? DRAG_START_PX.touch : DRAG_START_PX.other;
+    if (!state.moving && Math.abs(event.clientX - state.x) < start) return;
+    if (!state.moving && state.touch) {
+      // The sweep starts from where the finger is, so the slop it crossed doesn't jump the value.
+      state.x = event.clientX;
+    }
     state.moving = true;
     if (event.shiftKey !== state.shift) {
       // Shift changes the pace from here on, without a jump.
@@ -150,7 +181,8 @@ export function NumberField({
     const state = drag.current;
     if (!state || state.pointer !== event.pointerId) return;
     drag.current = null;
-    if (!state.moving) {
+    if (state.touch) swept.current = state.moving;
+    else if (!state.moving) {
       inputRef.current?.focus();
       inputRef.current?.select();
     }
@@ -158,6 +190,13 @@ export function NumberField({
 
   const onPointerCancel = () => {
     drag.current = null;
+  };
+
+  // After a finger's sweep, the browser could still take the lift for a tap and focus the field: not this time.
+  const onTouchEnd = (event: React.TouchEvent<HTMLInputElement>) => {
+    if (!swept.current) return;
+    swept.current = false;
+    event.preventDefault();
   };
 
   return (
@@ -186,6 +225,7 @@ export function NumberField({
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerCancel}
+      onTouchEnd={onTouchEnd}
       className={cn(
         "block h-6 w-full min-w-0 cursor-ew-resize touch-pan-y bg-transparent p-0 text-right leading-6 text-ink tabular-nums select-none",
         "decoration-dotted underline-offset-[0.25rem] hover:underline focus:cursor-text focus:no-underline focus:select-text",

@@ -99,8 +99,6 @@ const solidBox = (minP: readonly number[], maxP: readonly number[], scene: Scene
  * cross beams forming corridors that recede in z. Stand inside it.
  */
 const scaffold = ({ colsX, levels, baysZ, spacingX, spacingY, spacingZ, beam }: SceneParams): Scene => {
-  // The finite study. With "endless" on, the scene routes to the GPU /
-  // VectorLattice endless-lattice backends instead of this builder.
   const scene = newScene();
   const xs: number[] = [];
   const ys: number[] = [];
@@ -234,8 +232,8 @@ const gridRoom = ({ size, divisions }: SceneParams): Scene => {
   return scene;
 };
 
-/** The four scenes, in the Rail's order. */
-export const SCENE_NAMES = ["Scaffold Study", "Cubic Lattice", "Stair Tube", "Grid Room"] as const;
+/** The four scenes, in the Rail's order: the endless lattice first, the one the Sketch opens on. */
+export const SCENE_NAMES = ["Cubic Lattice", "Scaffold Study", "Stair Tube", "Grid Room"] as const;
 export type SceneName = (typeof SCENE_NAMES)[number];
 
 /**
@@ -252,8 +250,6 @@ export interface SceneParam {
   value: number;
   /** Kept whole: a count. */
   int?: boolean;
-  /** Shapes only the finite study: the endless lattice tiles all of space. */
-  finiteOnly?: boolean;
 }
 
 export interface SceneDef {
@@ -270,13 +266,14 @@ export const SCENES: Record<SceneName, SceneDef> = {
     // an edge-on white band across the whole drawing
     camera: { pos: { x: 38, y: 47, z: 140 }, yaw: 0, pitch: 0 },
     // int: counts stay whole; continuous params carry fine steps so
-    // slider moves glide (typed values are never quantized at all)
-    // finiteOnly: the endless lattice tiles all of space, so the counts
-    // only shape the finite study - the panel greys them out meanwhile
+    // slider moves glide (typed values are never quantized at all).
+    // The counts stop well short of the source's 32 each: every member
+    // is a box whose faces hide lines, so 32 × 32 × 32 took ~0.85 s a
+    // full drawing on one core, 8 × 8 × 16 ~0.06 s (2026-12-06).
     params: [
-      { key: "colsX", label: "Column rows", min: 2, max: 32, step: 1, value: 4, int: true, finiteOnly: true },
-      { key: "levels", label: "Levels", min: 2, max: 32, step: 1, value: 4, int: true, finiteOnly: true },
-      { key: "baysZ", label: "Depth bays", min: 2, max: 32, step: 1, value: 8, int: true, finiteOnly: true },
+      { key: "colsX", label: "Column rows", min: 2, max: 8, step: 1, value: 4, int: true },
+      { key: "levels", label: "Levels", min: 2, max: 8, step: 1, value: 4, int: true },
+      { key: "baysZ", label: "Depth bays", min: 2, max: 16, step: 1, value: 8, int: true },
       { key: "spacingX", label: "Spacing X", min: 40, max: 200, step: 0.5, value: 90 },
       { key: "spacingY", label: "Spacing Y", min: 40, max: 200, step: 0.5, value: 110 },
       { key: "spacingZ", label: "Spacing Z", min: 40, max: 200, step: 0.5, value: 90 },

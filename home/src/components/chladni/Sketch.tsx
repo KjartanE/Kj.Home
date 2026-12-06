@@ -11,24 +11,35 @@ import {
 } from "@/components/shell/contract";
 import { useSavedState } from "@/hooks/useSavedState";
 import { Controls } from "./Controls";
-import { LINE, MODE, Plate, type PlateSettings } from "./Plate";
+import { FILL_ONE, FILL_TWO, LINE, LOOKS, MODE, Plate, type PlateSettings } from "./Plate";
 
 const DEFAULTS: PlateSettings = {
   n: 3,
   m: 5,
   a: 100,
   b: 100,
+  look: "lines",
   line: LINE.light,
+  fillOne: FILL_ONE.light,
+  opacityOne: 1,
+  fillTwo: FILL_TWO.light,
+  opacityTwo: 1,
   grid: true
 };
 
 /** A vibrating plate's nodal lines, inked where sand would gather, as two modes trade places over time. */
 export default function ChladniSketch() {
-  // Still version 1: n, m, a and b mean what they did, and the old saves' fill inks simply drop away.
+  // Still version 1: n, m, a and b mean what they did. The fills came back as the colour look (2026-12-06) under new
+  // names, so a save from before the redesign (black on black by default) doesn't bring its old fills back.
   const [saved, setSaved] = useSavedState("chladni", DEFAULTS, 1);
-  // Earlier saves could hold a mode of 0.
+  // Earlier saves could hold a mode of 0, and a look this Sketch doesn't know (hand-edited) is drawn in lines.
   const settings = useMemo(
-    () => ({ ...saved, n: Math.max(MODE.min, saved.n), m: Math.max(MODE.min, saved.m) }),
+    () => ({
+      ...saved,
+      n: Math.max(MODE.min, saved.n),
+      m: Math.max(MODE.min, saved.m),
+      look: LOOKS.includes(saved.look) ? saved.look : DEFAULTS.look
+    }),
     [saved]
   );
   const paper = usePaper();

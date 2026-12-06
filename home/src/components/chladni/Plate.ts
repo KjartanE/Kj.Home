@@ -3,14 +3,27 @@ import { observeSize } from "@/lib/observe-size";
 import { DARK_PAPER, onPaper, type Paper, type PaperDefault } from "@/lib/paper";
 import { Scene } from "@/lib/three/scene";
 
-/** The Sketch's settings: two vibration modes (n, m) mixed with amplitudes a and b, and how the nodal lines are drawn. */
+/** How the plate is drawn: its nodal lines inked, or each side of the vibration filled with its own colour. */
+export const LOOKS = ["lines", "colour"] as const;
+export type Look = (typeof LOOKS)[number];
+
+/** The Sketch's settings: two vibration modes (n, m) mixed with amplitudes a and b, and how the plate is drawn. */
 export interface PlateSettings {
   n: number;
   m: number;
   a: number;
   b: number;
+  look: Look;
   /** The nodal lines' colour, as `#rrggbb`: ink unless the visitor picks one (see `LINE`). */
   line: string;
+  /**
+   * The colour look's fills, as `#rrggbb`, and how strongly each covers the Paper (0–1): one for the parts of the
+   * plate moving one way, two for those moving the other. The nodal lines between them are left bare.
+   */
+  fillOne: string;
+  opacityOne: number;
+  fillTwo: string;
+  opacityTwo: number;
   /** On, the plate is drawn over the Paper's ruling; off, on the plain Paper. */
   grid: boolean;
 }
@@ -20,6 +33,9 @@ export const MODE = { min: 1, max: 100 };
 
 /** The nodal lines' default on each Paper: black on white, and the dark Paper's white ink on dark grey. */
 export const LINE: PaperDefault = { light: "#000000", dark: DARK_PAPER.ink };
+/** The colour look's defaults: a red and a blue pencil, lighter on the dark Paper so each still reads there. */
+export const FILL_ONE: PaperDefault = { light: "#c8372d", dark: "#ff7a6e" };
+export const FILL_TWO: PaperDefault = { light: "#2f5fa8", dark: "#7aa7ff" };
 /** How fast the two modes trade places, in radians a second (0.01 a frame at 60 frames a second). */
 const PHASE_SPEED = 0.6;
 /** The cycle starts with both modes at equal strength: the classic Chladni figure, and every slider shows. */
@@ -37,7 +53,7 @@ const vertexShader = /* glsl */ `
   }
 `;
 
-// The ink arrives as sRGB and is written as it is.
+// The ink and the fills arrive as sRGB and are written as they are.
 const fragmentShader = /* glsl */ `
   varying vec2 vUv;
   uniform float u_time;
@@ -46,6 +62,10 @@ const fragmentShader = /* glsl */ `
   uniform float u_a;
   uniform float u_b;
   uniform vec3 ink;
+  // 0 inks the nodal lines; 1 fills each side of the vibration, its colour and opacity in fillOne and fillTwo.
+  uniform float u_colour;
+  uniform vec4 fillOne;
+  uniform vec4 fillTwo;
 
   const float PI = 3.141592653589793;
 
@@ -68,8 +88,15 @@ const fragmentShader = /* glsl */ `
     // sin(π·x)·sin(π·y): zero along the nodal lines, where sand would gather, but not along the plate's edges, which
     // never move either. The Stage's frame draws those; inked here as well, they would thicken it.
     float r = a * wave(u_n, vUv.x) * wave(u_m, vUv.y) + b * wave(u_m, vUv.x) * wave(u_n, vUv.y);
+    float line = zeroLine(r);
 
-    gl_FragColor = vec4(ink, zeroLine(r));
+    if (u_colour < 0.5) {
+      gl_FragColor = vec4(ink, line);
+    } else {
+      // Each side in its own colour; the nodal lines, where the sand would gather, left bare to the Paper.
+      vec4 fill = r < 0.0 ? fillOne : fillTwo;
+      gl_FragColor = vec4(fill.rgb, fill.a * (1.0 - line));
+    }
   }
 `;
 
@@ -79,9 +106,17 @@ function srgb(hex: string, into: THREE.Vector3): THREE.Vector3 {
   return into.set(((value >> 16) & 255) / 255, ((value >> 8) & 255) / 255, (value & 255) / 255);
 }
 
+/** `#rrggbb` and an opacity as a fill: the 0–1 sRGB channels, then how strongly it covers, kept within 0–1. */
+function fill(hex: string, opacity: number, into: THREE.Vector4): THREE.Vector4 {
+  const value = Number.parseInt(hex.slice(1), 16);
+  const cover = Number.isFinite(opacity) ? Math.min(1, Math.max(0, opacity)) : 1;
+  return into.set(((value >> 16) & 255) / 255, ((value >> 8) & 255) / 255, (value & 255) / 255, cover);
+}
+
 /**
- * A Chladni plate filling `container` edge to edge, its nodal lines inked over the Paper's ruling (or on the plain
- * Paper). On the Stage, the frame is the plate's outline. Lives there until `dispose`.
+ * A Chladni plate filling `container` edge to edge, its nodal lines inked (or the parts between them filled in two
+ * colours) over the Paper's ruling or on the plain Paper. On the Stage, the frame is the plate's outline. Lives there
+ * until `dispose`.
  */
 export class Plate {
   private readonly scene: Scene;
@@ -93,7 +128,10 @@ export class Plate {
       u_m: { value: 0 },
       u_a: { value: 0 },
       u_b: { value: 0 },
-      ink: { value: new THREE.Vector3() }
+      ink: { value: new THREE.Vector3() },
+      u_colour: { value: 0 },
+      fillOne: { value: new THREE.Vector4() },
+      fillTwo: { value: new THREE.Vector4() }
     },
     vertexShader,
     fragmentShader,
@@ -135,6 +173,9 @@ export class Plate {
     uniforms.u_a.value = settings.a;
     uniforms.u_b.value = settings.b;
     srgb(onPaper(settings.line, LINE, paper), uniforms.ink.value);
+    uniforms.u_colour.value = settings.look === "colour" ? 1 : 0;
+    fill(onPaper(settings.fillOne, FILL_ONE, paper), settings.opacityOne, uniforms.fillOne.value);
+    fill(onPaper(settings.fillTwo, FILL_TWO, paper), settings.opacityTwo, uniforms.fillTwo.value);
     this.scene.scene.background = settings.grid ? null : new THREE.Color(paper.paper);
     this.needsRender = true;
   }

@@ -256,14 +256,18 @@ export default function LifeSketch() {
         <ControlGroup>
           {stamp ? (
             <>
-              <Hint>click to stamp the pattern · drag to pan · scroll to zoom</Hint>
+              <Hint className="pointer-coarse:hidden">click to stamp the pattern · drag to pan · scroll to zoom</Hint>
+              <Hint className="hidden pointer-coarse:block">
+                tap to stamp the pattern · drag to pan · pinch to zoom
+              </Hint>
               <Hint>keys: r turn · shift+r turn back · f flip · esc cancel · space play/pause · s step</Hint>
             </>
           ) : (
             <>
-              <Hint>
+              <Hint className="pointer-coarse:hidden">
                 click to toggle a cell · drag to pan · scroll to zoom · shift-drag to paint · shift-right-drag to erase
               </Hint>
+              <Hint className="hidden pointer-coarse:block">tap to toggle a cell · drag to pan · pinch to zoom</Hint>
               <Hint>keys: space play/pause · s step · c clear · r random · home centre</Hint>
             </>
           )}

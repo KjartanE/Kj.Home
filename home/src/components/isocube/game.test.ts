@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { arena, key, newGame, step, steer, type Game, type Heading } from "./game";
+import { arena, key, newGame, step, steer, steerToward, type Game, type Heading } from "./game";
 
 const heading = (direction: [number, number, number], last = direction): Heading => ({ direction, last });
 
@@ -34,6 +34,42 @@ describe("steer", () => {
       h = steer(h, press as "w" | "a" | "s" | "d");
       expect(h.direction.map(Math.abs).reduce((sum, value) => sum + value, 0)).toBe(1);
     }
+  });
+});
+
+describe("steering by a swipe", () => {
+  const level: Heading = { direction: [1, 0, 0], last: [1, 0, 0] };
+  const goes = (heading: Heading, dx: number, dy: number) => {
+    const way = steerToward(heading, dx, dy);
+    return way && steer(heading, way).direction;
+  };
+
+  test("turns the snake the way the swipe points on screen", () => {
+    // Heading along the columns (drawn right and down): up climbs, left and down turns along the rows.
+    expect(goes(level, 0, -1)).toEqual([0, 0, 1]);
+    expect(goes(level, 0, 1)).toEqual([0, 0, -1]);
+    expect(goes(level, -Math.sqrt(3) / 2, 0.5)).toEqual([0, 1, 0]);
+    expect(goes(level, Math.sqrt(3) / 2, -0.5)).toEqual([0, -1, 0]);
+    // A little off a way still finds it.
+    expect(goes(level, -0.7, 0.7)).toEqual([0, 1, 0]);
+  });
+
+  test("leaves it be when the swipe points on the way it heads, or roughly back, where it can't turn", () => {
+    expect(steerToward(level, Math.sqrt(3) / 2, 0.5)).toBeNull();
+    expect(steerToward(level, 0.95, 0.2)).toBeNull();
+    expect(steerToward(level, -Math.sqrt(3) / 2, -0.5)).toBeNull();
+    expect(steerToward(level, -0.9, -0.3)).toBeNull();
+    expect(steerToward(level, 0, 0)).toBeNull();
+  });
+
+  test("from straight up, any of the four level ways", () => {
+    const up: Heading = { direction: [0, 0, 1], last: [1, 0, 0] };
+    expect(goes(up, Math.sqrt(3) / 2, 0.5)).toEqual([1, 0, 0]);
+    expect(goes(up, -Math.sqrt(3) / 2, -0.5)).toEqual([-1, 0, 0]);
+    expect(goes(up, -Math.sqrt(3) / 2, 0.5)).toEqual([0, 1, 0]);
+    expect(goes(up, Math.sqrt(3) / 2, -0.5)).toEqual([0, -1, 0]);
+    expect(steerToward(up, 0, -1)).toBeNull();
+    expect(steerToward(up, 0, 1)).toBeNull();
   });
 });
 

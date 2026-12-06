@@ -92,9 +92,12 @@ function formatTime(ms: number): string {
   return `${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())} utc`;
 }
 
-/** `yyyy-mm-dd` as midnight UTC, or null when it isn't a real day in range. */
+/**
+ * `yyyy-mm-dd` as midnight UTC, or null when it isn't a real day in range. The parts may be parted by `.`, `/` or `,`
+ * too, as a phone's number pad types them.
+ */
 function parseDay(text: string): number | null {
-  const match = /^\s*(\d{4})-(\d{1,2})-(\d{1,2})\s*$/.exec(text);
+  const match = /^\s*(\d{4})[-./,\s]+(\d{1,2})[-./,\s]+(\d{1,2})\s*$/.exec(text);
   if (!match) return null;
   const [year, month, day] = match.slice(1).map(Number);
   const ms = Date.UTC(year, month - 1, day);
@@ -141,8 +144,16 @@ export default function SolarSketch() {
   }));
   /** The simulated time, as the scene last reported it. */
   const [clockMs, setClockMs] = useState(start.ms);
-  /** A day being typed into `go to`; empty while nothing is. */
-  const [dateDraft, setDateDraft] = useState("");
+  /**
+   * What `go to` shows: the day last gone to (typed, or by ±30 days), or what is being typed. Empty while the clock is
+   * today's, live.
+   */
+  const [dateText, setDateText] = useState(() => {
+    const saved = savedDate(settings.date);
+    return saved === null ? "" : formatDay(saved);
+  });
+  /** The day last gone to, as `go to` shows it: what it goes back to when what's typed doesn't read as a day. */
+  const goneToRef = useRef(dateText);
   const [hovered, setHovered] = useState<string | null>(null);
   const [failure, fail] = useSketchFailure();
 
@@ -207,10 +218,12 @@ export default function SolarSketch() {
   const follow = (body: string | null) => setSettings((saved) => ({ ...saved, following: body }));
 
   /** Starts the clock again at `ms`; `saved` is what the visitor's next visit starts from. */
-  const restartAt = (ms: number, saved: number | null) => {
+  /** Sends the clock to `ms`, saved as `saved` (null: today, live). Typed, `go to` keeps the text as typed. */
+  const restartAt = (ms: number, saved: number | null, typed = false) => {
     sceneRef.current?.setTime(ms);
     setClockMs(ms);
-    setDateDraft("");
+    goneToRef.current = saved === null ? "" : formatDay(saved);
+    if (!typed) setDateText(goneToRef.current);
     setSettings((current) => ({ ...current, date: saved }));
   };
 
@@ -219,11 +232,11 @@ export default function SolarSketch() {
     restartAt(ms, ms);
   };
 
-  const commitDateDraft = () => {
-    if (!dateDraft) return;
-    const ms = parseDay(dateDraft);
-    if (ms === null) setDateDraft("");
-    else restartAt(ms, ms);
+  // The clock goes to a day as soon as what's typed reads as one.
+  const typeDate = (text: string) => {
+    setDateText(text);
+    const ms = parseDay(text);
+    if (ms !== null) restartAt(ms, ms, true);
   };
 
   useStageKeydown((event) => {
@@ -251,19 +264,21 @@ export default function SolarSketch() {
           <ControlGroup>
             <Readout label="date">{formatDay(clockMs)}</Readout>
             <Readout label="time">{formatTime(clockMs)}</Readout>
-            {/* Empty until typed in, so the only date on show is the clock's. */}
+            {/* The day last gone to, the clock playing on from it; leaving the field (Enter, Esc) tidies what's
+                typed back to it. */}
             <Field label="go to" htmlFor={dateFieldId}>
               <Input
                 id={dateFieldId}
-                value={dateDraft}
+                value={dateText}
                 placeholder="yyyy-mm-dd"
+                inputMode="decimal"
+                enterKeyHint="go"
                 autoComplete="off"
                 spellCheck={false}
-                onChange={(event) => setDateDraft(event.target.value)}
-                onBlur={commitDateDraft}
+                onChange={(event) => typeDate(event.target.value)}
+                onBlur={() => setDateText(goneToRef.current)}
                 onKeyDown={(event) => {
-                  if (event.key === "Enter") commitDateDraft();
-                  else if (event.key === "Escape") setDateDraft("");
+                  if (event.key === "Enter" || event.key === "Escape") event.currentTarget.blur();
                 }}
               />
             </Field>

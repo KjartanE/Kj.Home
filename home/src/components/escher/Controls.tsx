@@ -16,8 +16,8 @@ interface ControlsProps {
   settings: EscherSettings;
   onChange: Dispatch<SetStateAction<EscherSettings>>;
   stats: EscherStats | null;
-  /** WebGL2 is here, so the endless scenes can be drawn. */
-  gpu: boolean;
+  /** This is a phone that can go fullscreen and steer by its motion there. */
+  motionHere: boolean;
   onHome: () => void;
   onSavePng: () => void;
   onSaveSvg: () => void;
@@ -34,13 +34,13 @@ const SCENE_NOTES = {
 const SHORT_LABELS: Record<string, string> = { colsX: "columns", width: "width", radius: "radius" };
 
 /** The scene, the lens, the scene's own structure, the pen, then the view and saving. */
-export function Controls({ settings, onChange, stats, gpu, onHome, onSavePng, onSaveSvg }: ControlsProps) {
+export function Controls({ settings, onChange, stats, motionHere, onHome, onSavePng, onSaveSvg }: ControlsProps) {
   const set =
     <K extends keyof EscherSettings>(key: K) =>
     (value: EscherSettings[K]) =>
       onChange((previous) => ({ ...previous, [key]: value }));
   const scene = SCENES[settings.scene];
-  const endless = drawsEndless(settings.scene, settings.endless);
+  const endless = drawsEndless(settings.scene);
   const setParam = (key: string) => (value: number) =>
     onChange((previous) => ({
       ...previous,
@@ -61,13 +61,6 @@ export function Controls({ settings, onChange, stats, gpu, onHome, onSavePng, on
             onChange={set("scene")}
           />
           <Hint>{SCENE_NOTES[settings.scene]}</Hint>
-          {settings.scene === "Scaffold Study" && (
-            <div>
-              <Switch checked={settings.endless} onCheckedChange={set("endless")} disabled={!gpu}>
-                endless
-              </Switch>
-            </div>
-          )}
           <div>
             <Switch checked={settings.solid || endless} onCheckedChange={set("solid")} disabled={endless}>
               solid
@@ -84,10 +77,8 @@ export function Controls({ settings, onChange, stats, gpu, onHome, onSavePng, on
               step={param.int ? 1 : param.step}
               format={(value) => formatNumber(value, param.int ? 0 : 1)}
               parse={readNumber}
-              disabled={param.finiteOnly && endless}
             />
           ))}
-          {settings.scene === "Scaffold Study" && endless && <Hint>counts shape the finite study only</Hint>}
         </AccordionContent>
       </AccordionItem>
 
@@ -168,7 +159,18 @@ export function Controls({ settings, onChange, stats, gpu, onHome, onSavePng, on
             <Action onClick={onSavePng}>save png</Action>
             <Action onClick={onSaveSvg}>save svg</Action>
           </Actions>
-          <Hint>drag to look · scroll to widen the view</Hint>
+          {motionHere && (
+            <>
+              <div>
+                <Switch checked={settings.motion} onCheckedChange={set("motion")}>
+                  motion
+                </Switch>
+              </div>
+              <Hint>in fullscreen, turn the phone to look</Hint>
+            </>
+          )}
+          <Hint className="pointer-coarse:hidden">drag to look · scroll to widen the view</Hint>
+          <Hint className="hidden pointer-coarse:block">drag to look · pinch to fly · two-finger drag to slide</Hint>
           <Hint>keys: w a s d fly · q down · e up · shift faster · r home</Hint>
           <Hint>svg: A3, endless scenes in three depth bands</Hint>
         </AccordionContent>

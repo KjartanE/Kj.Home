@@ -147,7 +147,10 @@ export function Controls({
         <Actions>
           <Action onClick={onCentre}>centre</Action>
         </Actions>
-        <Hint>click to roll that way · drag to pan · scroll to zoom</Hint>
+        <Hint className="pointer-coarse:hidden">click to roll that way · drag to pan · scroll to zoom</Hint>
+        <Hint className="hidden pointer-coarse:block">
+          swipe or tap to roll · two-finger drag to pan · pinch to zoom
+        </Hint>
         <Hint>keys: home centre</Hint>
       </ControlGroup>
     </>

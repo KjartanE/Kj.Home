@@ -19,10 +19,10 @@ export interface EscherSettings {
   fadeHi: number;
   /** Members hide what is behind them (the finite scenes; the endless lattice always does). */
   solid: boolean;
-  /** The scaffold goes on forever, as the cubic lattice does. */
-  endless: boolean;
   /** On, it is drawn over the Paper's ruling; off, on the plain Paper. */
   grid: boolean;
+  /** In fullscreen on a phone, the phone's motion steers the view, as if it were a window onto the scene. */
+  motion: boolean;
 }
 
 /** A scene's camera as its `home`: the source's pose, in radians. */
@@ -34,9 +34,9 @@ export function homeOf(scene: SceneName): Pose {
 const byScene = <T>(make: (scene: SceneName) => T): Record<SceneName, T> =>
   Object.fromEntries(SCENE_NAMES.map((scene) => [scene, make(scene)])) as Record<SceneName, T>;
 
-/** The source's opening: the endless scaffold, stereographic, solid. */
+/** Opens on the endless cubic lattice, stereographic. */
 export const DEFAULTS: EscherSettings = {
-  scene: "Scaffold Study",
+  scene: "Cubic Lattice",
   params: byScene((scene) => Object.fromEntries(SCENES[scene].params.map(({ key, value }) => [key, value]))),
   poses: byScene(homeOf),
   curvature: 0.5,
@@ -45,9 +45,15 @@ export const DEFAULTS: EscherSettings = {
   fadeLo: 3,
   fadeHi: 10,
   solid: true,
-  endless: true,
-  grid: false
+  grid: false,
+  motion: true
 };
+
+/**
+ * Saved state version 2: the scaffold lost `endless` (version 1's opening scene), and the Sketch now opens on the
+ * lattice, so saves from before start again from the defaults.
+ */
+export const SAVED_STATE_VERSION = 2;
 
 export const RANGES = {
   curvature: { min: 0, max: 1, step: 0.005 },

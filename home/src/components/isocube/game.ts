@@ -126,6 +126,38 @@ export function steer(heading: Heading, key: Steer): Heading {
   }
 }
 
+const STEERS: readonly Steer[] = ["w", "a", "s", "d"];
+
+/** A cell's place at a unit size, as the arena is drawn: column to the right and down, row to the left and down, z up. */
+export function iso([c, r, z]: Cell): [number, number] {
+  return [((c - r) * Math.sqrt(3)) / 2, (c + r) / 2 - z];
+}
+
+/**
+ * The key that turns the snake to the way drawn nearest (dx, dy) on screen; or null when that way is straight on or
+ * straight back, since it can't turn round. The six ways are drawn 60° apart (`iso`), so each owns the swipes within
+ * 30° of it.
+ */
+export function steerToward(heading: Heading, dx: number, dy: number): Steer | null {
+  const length = Math.hypot(dx, dy);
+  if (length === 0) return null;
+  const along = (direction: Cell) => {
+    const [x, y] = iso(direction);
+    return (x * dx + y * dy) / (Math.hypot(x, y) * length);
+  };
+  const [c, r, z] = heading.direction;
+  let best: Steer | null = null;
+  let bestAlong = Math.max(along(heading.direction), along([-c, -r, -z]));
+  for (const way of STEERS) {
+    const turn = along(steer(heading, way).direction);
+    if (turn > bestAlong) {
+      best = way;
+      bestAlong = turn;
+    }
+  }
+  return best;
+}
+
 /** A cell as one number, for sets: each coordinate within ±512. */
 export function key([c, r, z]: Cell): number {
   return ((c + 512) * 1024 + (r + 512)) * 1024 + (z + 512);

@@ -97,7 +97,7 @@ function Coordinate({ children }: { children: ReactNode }) {
   return <span className="break-all whitespace-pre-wrap">{children}</span>;
 }
 
-/** A deep-zoom Mandelbrot explorer: drag to pan, scroll to zoom about the cursor. */
+/** A deep-zoom Mandelbrot explorer: drag to pan, scroll or pinch to zoom about the cursor, double-tap to zoom in. */
 export default function MandelbrotSketch() {
   const [saved, setSaved] = useSavedState("mandelbrot", DEFAULTS, SAVED_STATE_VERSION);
   // The view the explorer opens on. From then on the explorer owns the view and reports where it settles.
@@ -306,7 +306,12 @@ export default function MandelbrotSketch() {
               )}
             </ControlGroup>
             <ControlGroup>
-              <Hint>drag to pan · scroll to zoom · hold shift for 8× zoom steps</Hint>
+              <Hint className="pointer-coarse:hidden">
+                drag to pan · scroll to zoom · double-click to zoom in · hold shift for 8× zoom steps
+              </Hint>
+              <Hint className="hidden pointer-coarse:block">
+                drag to pan · pinch to zoom · double-tap to zoom in · two-finger tap to zoom out
+              </Hint>
               <Hint>drop a png saved here to go back to its view</Hint>
               <Hint>
                 keys: ← ↑ ↓ → pan · + − zoom

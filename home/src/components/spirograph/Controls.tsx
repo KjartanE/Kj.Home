@@ -162,7 +162,8 @@ export function Controls({
             {view === "variations" && <Action onClick={onMore}>more</Action>}
             <Action onClick={onRandom}>random</Action>
           </Actions>
-          <Hint>drag a number to sweep · click to type · ↑ ↓ ±1 · shift ×10</Hint>
+          <Hint className="pointer-coarse:hidden">drag a number to sweep · click to type · ↑ ↓ ±1 · shift ×10</Hint>
+          <Hint className="hidden pointer-coarse:block">drag a number sideways to sweep · tap to type</Hint>
           <Hint>keys: v variations · m more · r random · d draw · esc back</Hint>
         </AccordionContent>
       </AccordionItem>
