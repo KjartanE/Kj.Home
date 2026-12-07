@@ -1,5 +1,17 @@
 import { describe, expect, test } from "bun:test";
-import { arena, key, newGame, step, steer, steerToward, type Game, type Heading } from "./game";
+import {
+  arena,
+  iso,
+  key,
+  newGame,
+  step,
+  steer,
+  steerToward,
+  type Cell,
+  type Game,
+  type Heading,
+  type Steer
+} from "./game";
 
 const heading = (direction: [number, number, number], last = direction): Heading => ({ direction, last });
 
@@ -70,6 +82,48 @@ describe("steering by a swipe", () => {
     expect(goes(up, Math.sqrt(3) / 2, -0.5)).toEqual([0, -1, 0]);
     expect(steerToward(up, 0, -1)).toBeNull();
     expect(steerToward(up, 0, 1)).toBeNull();
+  });
+});
+
+describe("drawn from each side", () => {
+  test("each stop draws a cell where the opening side draws it turned a quarter at a time, as q turns it", () => {
+    const quarter = ([c, r, z]: Cell): Cell => [-r, c, z];
+    for (const cell of [
+      [3, -2, 4],
+      [0, 0, 0],
+      [-5, 5, 7]
+    ] as Cell[]) {
+      let turned = cell;
+      for (let stop = 0; stop < 4; stop++) {
+        const [x, y] = iso(cell, (stop * Math.PI) / 2);
+        const [atX, atY] = iso(turned);
+        expect(x).toBeCloseTo(atX, 9);
+        expect(y).toBeCloseTo(atY, 9);
+        turned = quarter(turned);
+      }
+    }
+  });
+
+  test("a swipe goes the way it points as drawn, from each side and mid-swing", () => {
+    const headings: Heading[] = [heading([1, 0, 0]), heading([0, -1, 0]), { direction: [0, 0, 1], last: [1, 0, 0] }];
+    // Not at an eighth of a turn, where a level way is drawn straight up or down, on top of climbing or diving.
+    for (const angle of [0, Math.PI / 2, Math.PI, -Math.PI / 2, 0.3, 2]) {
+      for (const each of headings) {
+        for (const way of ["w", "a", "s", "d"] as Steer[]) {
+          const [x, y] = iso(steer(each, way).direction, angle);
+          expect(steerToward(each, x, y, angle)).toBe(way);
+        }
+        const [x, y] = iso(each.direction, angle);
+        expect(steerToward(each, x, y, angle)).toBeNull();
+        expect(steerToward(each, -x, -y, angle)).toBeNull();
+      }
+    }
+  });
+
+  test("from the back, a swipe right and down turns the snake heading along the columns toward the wall", () => {
+    // From q once, the columns are drawn left and down: right and down is the way to the wall, at -r.
+    const way = steerToward(heading([1, 0, 0]), Math.sqrt(3) / 2, 0.5, Math.PI / 2);
+    expect(way && steer(heading([1, 0, 0]), way).direction).toEqual([0, -1, 0]);
   });
 });
 

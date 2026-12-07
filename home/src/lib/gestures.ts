@@ -1,8 +1,8 @@
 /**
  * Presses on a Sketch's canvas read one way for a mouse, a pen and fingers: a press that moves is a drag, two fingers
- * pinch, a press that doesn't move is a tap, two quick taps in one place a double tap, and two fingers that land and
- * lift together without moving a two-finger tap. Given `swipe`, a finger's drag steers instead: it swipes a step each
- * time it has travelled far enough, so a piece can be rolled or a snake turned without aiming at it.
+ * pinch (and twist), a press that doesn't move is a tap, two quick taps in one place a double tap, and two fingers
+ * that land and lift together without moving a two-finger tap. Given `swipe`, a finger's drag steers instead: it
+ * swipes a step each time it has travelled far enough, so a piece can be rolled or a snake turned without aiming at it.
  *
  * Positions are CSS pixels from the element's top left. Only the primary button presses: a mouse's other buttons, and
  * a third finger, are left alone. Nothing here calls preventDefault, so a press still focuses the Stage for its keys;
@@ -22,11 +22,15 @@ export interface Drag extends Point {
   shiftKey: boolean;
 }
 
-/** Two fingers: their middle moved by (dx, dy) and their spread grew `scale` times since the last call; now at (x, y). */
+/**
+ * Two fingers: since the last call their middle moved by (dx, dy), their spread grew `scale` times, and the line
+ * between them turned by `rotation` radians, clockwise as drawn (y runs down); now at (x, y).
+ */
 export interface Pinch extends Point {
   dx: number;
   dy: number;
   scale: number;
+  rotation: number;
 }
 
 export interface Tap extends Point {
@@ -89,13 +93,17 @@ type Phase =
       /** Still a two-finger tap, if both lift in time. */
       tap: boolean;
       at: number;
-      last: { mid: Point; spread: number };
+      last: { mid: Point; spread: number; angle: number };
     }
   /** The finger left after a pinch, where fingers swipe: ignored until it lifts. */
   | { kind: "spent" };
 
 const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
 const middle = (a: Point, b: Point): Point => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+/** Which way the line from `a` to `b` points, clockwise as drawn from the right. */
+const bearing = (a: Point, b: Point) => Math.atan2(b.y - a.y, b.x - a.x);
+/** An angle brought within half a turn either way. */
+const withinHalfTurn = (angle: number) => angle - 2 * Math.PI * Math.round(angle / (2 * Math.PI));
 const slopOf = (type: string) => (type === "touch" ? SLOP_PX.touch : SLOP_PX.other);
 
 /** Reads gestures on `element` until the returned function is called. */
@@ -167,7 +175,7 @@ export function watchGestures(
       live: false,
       tap,
       at: first.at,
-      last: { mid: middle(first, press), spread: distance(first, press) }
+      last: { mid: middle(first, press), spread: distance(first, press), angle: bearing(first, press) }
     };
   };
 
@@ -223,15 +231,18 @@ export function watchGestures(
         const [a, b] = pair();
         const mid = middle(a, b);
         const spread = distance(a, b);
+        const angle = bearing(a, b);
         const { last } = phase;
-        if (mid.x === last.mid.x && mid.y === last.mid.y && spread === last.spread) return;
-        phase.last = { mid, spread };
+        if (mid.x === last.mid.x && mid.y === last.mid.y && spread === last.spread && angle === last.angle) return;
+        phase.last = { mid, spread, angle };
         if (!handlers.pinch) return;
         begin();
+        const apart = last.spread > 0 && spread > 0;
         handlers.pinch({
           dx: mid.x - last.mid.x,
           dy: mid.y - last.mid.y,
-          scale: last.spread > 0 && spread > 0 ? spread / last.spread : 1,
+          scale: apart ? spread / last.spread : 1,
+          rotation: apart ? withinHalfTurn(angle - last.angle) : 0,
           x: mid.x,
           y: mid.y
         });

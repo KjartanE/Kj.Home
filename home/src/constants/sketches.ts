@@ -126,7 +126,7 @@ export const SKETCHES = [
     title: "Iso Cube",
     description: "A snake in three dimensions on an isometric grid",
     longDescription:
-      "A snake that climbs and dives as well as turning, on a grid of isometric cubes shaded in ink: steer it up, down, left and right through the arena's columns and wall, and grow it with the apples. Pan and zoom to follow it.",
+      "A snake that climbs and dives as well as turning, on a grid of isometric cubes shaded in ink: steer it up, down, left and right through the arena's columns and wall, and grow it with the apples. Turn the arena to see it from each of its four sides, the wall cut down when it stands in front, and read how high an apple or the snake's head hangs from the plumb line under it. Pan and zoom to follow it.",
     tech: ["Canvas 2D", "TypeScript"]
   },
   {

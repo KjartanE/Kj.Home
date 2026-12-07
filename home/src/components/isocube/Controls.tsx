@@ -16,10 +16,12 @@ interface ControlsProps {
   eaten: number;
   onStartOver: () => void;
   onCentre: () => void;
+  /** Swing the arena a quarter turn: left takes the near side to the left, as q does. */
+  onTurn: (quarters: 1 | -1) => void;
 }
 
 /** The snake, then the arena it runs in. */
-export function Controls({ settings, onChange, started, length, eaten, onStartOver, onCentre }: ControlsProps) {
+export function Controls({ settings, onChange, started, length, eaten, onStartOver, onCentre, onTurn }: ControlsProps) {
   const set =
     <K extends keyof IsocubeSettings>(key: K) =>
     (value: IsocubeSettings[K]) =>
@@ -53,12 +55,19 @@ export function Controls({ settings, onChange, started, length, eaten, onStartOv
             grid
           </Switch>
         </div>
+        <div>
+          <Switch checked={settings.plumb} onCheckedChange={set("plumb")}>
+            plumb lines
+          </Switch>
+        </div>
         <Actions>
+          <Action onClick={() => onTurn(1)}>turn left</Action>
+          <Action onClick={() => onTurn(-1)}>turn right</Action>
           <Action onClick={onCentre}>centre</Action>
         </Actions>
-        <Hint className="pointer-coarse:hidden">drag to pan · scroll to zoom</Hint>
-        <Hint className="hidden pointer-coarse:block">two-finger drag to pan · pinch to zoom</Hint>
-        <Hint>keys: home centre</Hint>
+        <Hint className="pointer-coarse:hidden">drag to pan · shift-drag to turn · scroll to zoom</Hint>
+        <Hint className="hidden pointer-coarse:block">two-finger drag to pan · pinch to zoom · twist to turn</Hint>
+        <Hint>keys: q · e turn · home centre</Hint>
       </ControlGroup>
     </>
   );

@@ -134,6 +134,33 @@ describe("gestures", () => {
     expect(kinds()).toEqual(["start", "end"]);
   });
 
+  test("a twist reports how far the line between the fingers turned, clockwise as drawn", () => {
+    const { element, fire } = fakeElement();
+    const pinches: Pinch[] = [];
+    watchGestures(element, { pinch: (pinch) => pinches.push(pinch) });
+    fire("pointerdown", 1, 100, 100);
+    fire("pointerdown", 2, 200, 100);
+    // The second finger swings a twelfth of a turn clockwise about the first, then back past where it began.
+    const around = (angle: number): [number, number] => [100 + 100 * Math.cos(angle), 100 + 100 * Math.sin(angle)];
+    fire("pointermove", 2, ...around(Math.PI / 12));
+    fire("pointermove", 2, ...around(Math.PI / 6));
+    expect(pinches.reduce((sum, pinch) => sum + pinch.rotation, 0)).toBeCloseTo(Math.PI / 6, 9);
+    expect(pinches.at(-1)!.scale).toBeCloseTo(1, 9);
+    fire("pointermove", 2, ...around(-Math.PI / 4));
+    expect(pinches.at(-1)!.rotation).toBeCloseTo(-Math.PI / 4 - Math.PI / 6, 9);
+  });
+
+  test("a twist through the line pointing left reads as the small turn it is", () => {
+    const { element, fire } = fakeElement();
+    const pinches: Pinch[] = [];
+    watchGestures(element, { pinch: (pinch) => pinches.push(pinch) });
+    fire("pointerdown", 1, 200, 100);
+    fire("pointerdown", 2, 100, 100);
+    const tenth = Math.PI / 18;
+    fire("pointermove", 2, 200 - 100 * Math.cos(tenth), 100 - 100 * Math.sin(tenth));
+    expect(pinches.at(-1)!.rotation).toBeCloseTo(tenth, 9);
+  });
+
   test("two fingers landing and lifting together without moving are a two-finger tap, at their middle", () => {
     const { element, fire } = fakeElement();
     const { calls, handlers } = record();

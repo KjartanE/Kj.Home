@@ -128,21 +128,29 @@ export function steer(heading: Heading, key: Steer): Heading {
 
 const STEERS: readonly Steer[] = ["w", "a", "s", "d"];
 
-/** A cell's place at a unit size, as the arena is drawn: column to the right and down, row to the left and down, z up. */
-export function iso([c, r, z]: Cell): [number, number] {
-  return [((c - r) * Math.sqrt(3)) / 2, (c + r) / 2 - z];
+/**
+ * A cell's place at a unit size, as the arena is drawn from `angle` (radians; 0 is the side it opens on): its (c, r)
+ * turned that far about the arena's middle, then column to the right and down, row to the left and down, z up. A
+ * positive quarter turn swings the near side left.
+ */
+export function iso([c, r, z]: Cell, angle = 0): [number, number] {
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  const turnedC = c * cos - r * sin;
+  const turnedR = c * sin + r * cos;
+  return [((turnedC - turnedR) * Math.sqrt(3)) / 2, (turnedC + turnedR) / 2 - z];
 }
 
 /**
- * The key that turns the snake to the way drawn nearest (dx, dy) on screen; or null when that way is straight on or
- * straight back, since it can't turn round. The six ways are drawn 60° apart (`iso`), so each owns the swipes within
- * 30° of it.
+ * The key that turns the snake to the way drawn nearest (dx, dy) on screen, as the arena is drawn from `angle`; or null
+ * when that way is straight on or straight back, since it can't turn round. From a stop the six ways are drawn 60°
+ * apart (`iso`), so each owns the swipes within 30° of it; mid-swing, the nearest as drawn at that moment.
  */
-export function steerToward(heading: Heading, dx: number, dy: number): Steer | null {
+export function steerToward(heading: Heading, dx: number, dy: number, angle = 0): Steer | null {
   const length = Math.hypot(dx, dy);
   if (length === 0) return null;
   const along = (direction: Cell) => {
-    const [x, y] = iso(direction);
+    const [x, y] = iso(direction, angle);
     return (x * dx + y * dy) / (Math.hypot(x, y) * length);
   };
   const [c, r, z] = heading.direction;
